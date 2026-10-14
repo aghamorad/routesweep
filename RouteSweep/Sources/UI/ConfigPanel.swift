@@ -333,6 +333,8 @@ struct ConfigPanel: View {
                     .foregroundStyle(.secondary)
             }
 
+            KeepLogQuestion()
+
             if state.engine.isRunning {
                 Button(role: .destructive) {
                     state.stopSweep()

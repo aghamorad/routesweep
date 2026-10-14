@@ -246,6 +246,45 @@ struct FlowRow: Layout {
     }
 }
 
+/// The question the app asks before a sweep: should this one leave a written
+/// record behind? Answering yes writes a markdown file the user can keep.
+struct KeepLogQuestion: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle(isOn: $state.keepLog) {
+                Text("Keep a log of what worked?")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .toggleStyle(.checkbox)
+            .help("Writes a markdown file listing the date, the time, and every route tried.")
+
+            if state.keepLog {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.accent)
+                    Text(AppPaths.logDirectoryDisplayPath + "/route-log.md")
+                        .font(Theme.metric(10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 2)
+                    Button("Show folder") { state.openLogFolder() }
+                        .buttonStyle(.link)
+                        .font(.system(size: 10))
+                }
+                Text("One section per sweep, added to the same file: the date and time, then "
+                     + "every route that carried traffic, by country and protocol, best first.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 struct EmptyState: View {
     let icon: String
     let title: String

@@ -27,7 +27,13 @@ final class SweepEngine: ObservableObject {
     @Published private(set) var totalCount = 0
     @Published private(set) var activity: String = ""
     @Published private(set) var baseline: BaselineSample?
+    @Published private(set) var startedAt: Date?
     @Published var errorMessage: String?
+
+    /// Called once when a sweep ends, after the app has been returned to its
+    /// resting state. The flag is `true` when the sweep ran to the end and
+    /// `false` when the user stopped it part-way.
+    var onFinish: ((Bool) -> Void)?
 
     private var task: Task<Void, Never>?
 
@@ -49,6 +55,7 @@ final class SweepEngine: ObservableObject {
         completedCount = 0
         totalCount = targets.count
         errorMessage = nil
+        startedAt = Date()
         isRunning = true
 
         let order = options.randomizeOrder ? targets.shuffled() : targets
@@ -111,9 +118,11 @@ final class SweepEngine: ObservableObject {
         probeURL: String
     ) async {
         defer {
+            let completed = !Task.isCancelled
             isRunning = false
             phase = .idle
             currentTarget = nil
+            onFinish?(completed)
         }
 
         // Start from a known state; a tunnel left up by an earlier run would

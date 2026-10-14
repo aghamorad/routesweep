@@ -26,4 +26,22 @@ enum AppPaths {
     static var bundledLocations: URL? {
         Bundle.main.url(forResource: "locations", withExtension: "json")
     }
+
+    /// ~/Documents/RouteSweep — kept out of Application Support on purpose, so
+    /// the log is somewhere the user would actually think to look for it.
+    static var logDirectory: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+            .first ?? URL(fileURLWithPath: NSHomeDirectory())
+        return base.appendingPathComponent("RouteSweep", isDirectory: true)
+    }
+
+    /// One markdown file, appended to. Not one file per sweep: the point is to
+    /// be able to read a month of results in one place.
+    static var logFile: URL {
+        logDirectory.appendingPathComponent("route-log.md")
+    }
+
+    static var logDirectoryDisplayPath: String {
+        (logDirectory.path as NSString).abbreviatingWithTildeInPath
+    }
 }

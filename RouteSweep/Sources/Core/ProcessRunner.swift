@@ -80,7 +80,7 @@ enum ProcessRunner {
         timeout: Double = 30,
         environment: [String: String]? = nil
     ) async throws -> ProcessOutput {
-        try await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     let process = Process()

@@ -151,6 +151,20 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - The written log
+
+    static let keepLogDefaultsKey = "routesweep.keepLog"
+
+    /// Whether a sweep should leave a markdown record of itself behind. Off by
+    /// default: it writes a file outside the app, so it is the user's call.
+    @Published var keepLog: Bool =
+        UserDefaults.standard.bool(forKey: keepLogDefaultsKey) {
+        didSet {
+            guard keepLog != oldValue else { return }
+            UserDefaults.standard.set(keepLog, forKey: Self.keepLogDefaultsKey)
+        }
+    }
+
     /// A spread of nearby and well-connected countries, used only until the
     /// user picks for themselves.
     static let starterCountries = [
@@ -443,10 +457,35 @@ final class AppState: ObservableObject {
             return
         }
         banner = nil
+        engine.onFinish = { [weak self] completed in
+            self?.sweepDidFinish(completed: completed)
+        }
         engine.start(
             provider: provider, targets: list, options: options,
             probeHost: probeHost, probeURL: probeURL
         )
+    }
+
+    /// Everything the log needs is already in the engine; this only decides
+    /// whether to write it.
+    private func sweepDidFinish(completed: Bool) {
+        guard keepLog else { return }
+        let run = currentRun()
+        guard !run.results.isEmpty else { return }
+        do {
+            let url = try SweepLog.append(run)
+            banner = completed
+                ? "Sweep logged to \(AppPaths.logDirectoryDisplayPath)/\(url.lastPathComponent)"
+                : "Logged the \(run.results.count) routes tested before you stopped."
+        } catch {
+            banner = "The sweep ran, but its log could not be written: \(error.localizedDescription)"
+        }
+    }
+
+    func openLogFolder() {
+        try? FileManager.default.createDirectory(
+            at: AppPaths.logDirectory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(AppPaths.logDirectory)
     }
 
     func stopSweep() { engine.stop() }
@@ -476,6 +515,7 @@ final class AppState: ObservableObject {
 
     func currentRun() -> SweepRun {
         SweepRun(
+            startedAt: engine.startedAt ?? Date(),
             provider: providerKind,
             baseline: engine.baseline,
             results: engine.results
