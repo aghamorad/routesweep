@@ -1,0 +1,273 @@
+import SwiftUI
+
+struct SearchField: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+    }
+}
+
+/// One selectable location, with the node count that the current granularity
+/// would expand it into.
+struct LocationRowView: View {
+    let row: LocationRow
+    let isSelected: Bool
+    let granularity: Granularity
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 8) {
+                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 12))
+                    .foregroundStyle(isSelected ? Theme.accent : Color.secondary.opacity(0.6))
+
+                if let flag = row.flag {
+                    Text(flag).font(.system(size: 12))
+                }
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(row.representative.city.isEmpty
+                         ? row.representative.country
+                         : row.representative.city)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 2)
+
+                if granularity == .city, row.isMultiNode {
+                    Text("\(row.nodeCount)")
+                        .font(Theme.metric(10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                        .help("\(row.nodeCount) datacenters behind this city")
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? Theme.accent.opacity(0.13) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var subtitle: String {
+        switch granularity {
+        case .datacenter:
+            return row.representative.node.isEmpty
+                ? row.representative.country
+                : "\(row.representative.country) · node"
+        case .city:
+            return row.representative.country
+        }
+    }
+}
+
+/// A port the sweep can be pinned to. Selected ports on a protocol that does
+/// not offer them are simply never generated.
+struct PortChip: View {
+    let port: Int
+    let isSelected: Bool
+    let isCommon: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            Text("\(port)")
+                .font(Theme.metric(11, weight: isSelected ? .semibold : .regular))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isSelected ? Theme.accent.opacity(0.20) : Color.primary.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? Theme.accent.opacity(0.7) : Color.primary.opacity(0.08),
+                            lineWidth: isSelected ? 1 : 0.5
+                        )
+                )
+                .foregroundStyle(isSelected ? Theme.accent : Color.primary.opacity(0.8))
+        }
+        .buttonStyle(.plain)
+        .help(isCommon ? "Port \(port) — available on most protocols" : "Port \(port)")
+    }
+}
+
+/// One protocol card: picks it, and lists the ports it supports.
+struct ProtocolCard: View {
+    let option: ProtocolOption
+    let isSelected: Bool
+    @Binding var selectedPorts: Set<Int>
+    let onToggle: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button(action: onToggle) {
+                HStack(spacing: 7) {
+                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 12))
+                        .foregroundStyle(isSelected ? Theme.accent : Color.secondary.opacity(0.6))
+                    Text(option.title)
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer(minLength: 2)
+                    if !option.ports.isEmpty {
+                        Text(option.ports.count == 1 ? "1 port" : "\(option.ports.count) ports")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !option.note.isEmpty {
+                Text(option.note)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if isSelected, !option.ports.isEmpty {
+                FlowRow(spacing: 4) {
+                    ForEach(option.ports, id: \.self) { port in
+                        PortChip(
+                            port: port,
+                            isSelected: selectedPorts.contains(port),
+                            isCommon: option.ports.count >= 5,
+                            onToggle: { toggle(port) }
+                        )
+                    }
+                }
+                .padding(.top, 1)
+            }
+        }
+        .padding(9)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                .fill(isSelected ? Theme.accent.opacity(0.07) : Color.primary.opacity(0.03))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                .strokeBorder(
+                    isSelected ? Theme.accent.opacity(0.35) : Color.primary.opacity(0.07),
+                    lineWidth: 0.5
+                )
+        )
+    }
+
+    private func toggle(_ port: Int) {
+        if selectedPorts.contains(port) {
+            selectedPorts.remove(port)
+        } else {
+            selectedPorts.insert(port)
+        }
+    }
+}
+
+/// Wraps chips onto as many lines as they need. SwiftUI has no flow layout
+/// before macOS 14, and this app targets 13.
+struct FlowRow: Layout {
+    var spacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += lineHeight + spacing
+                lineHeight = 0
+            }
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return CGSize(width: maxWidth == .infinity ? x : maxWidth, height: y + lineHeight)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var lineHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += lineHeight + spacing
+                lineHeight = 0
+            }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
+struct EmptyState: View {
+    let icon: String
+    let title: String
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 340)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(30)
+    }
+}

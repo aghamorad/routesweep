@@ -1,0 +1,27 @@
+# Xcode
+build/
+DerivedData/
+*.xcworkspace/
+*.xcuserstate
+*.xcuserdata/
+xcuserdata/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# macOS
+.DS_Store
+*.swp
+*~
+
+# Compiled
+*.o
+*.a
+*.dylib
+*.so
+*.app/
+*.xcarchive/
+
+# Packaging output. Regenerate with script/package_release.sh.
+Distribution/
