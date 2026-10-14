@@ -19,7 +19,7 @@ struct ConfigPanel: View {
             runBar
         }
         .frame(width: Theme.panelWidth)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Theme.canvas)
     }
 
     // MARK: - Provider
@@ -129,6 +129,10 @@ struct ConfigPanel: View {
             .labelsHidden()
             .help("A city usually hides several datacenters, and they do not fail together")
 
+            Hint("Start with one per city. Switch to every datacenter when you want the sweep to "
+                 + "look for a specific machine — they do not fail together, and the good one is "
+                 + "often not the first.")
+
             SearchField(placeholder: "Search city, country or node", text: $state.searchText)
 
             HStack(spacing: 6) {
@@ -217,6 +221,10 @@ struct ConfigPanel: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             } else {
+                Hint("Selecting a protocol reveals the ports it came back with. The port matters "
+                     + "as much as the protocol — port 443 is the hardest one to block, and it is "
+                     + "the one worth trying first.")
+
                 ForEach(state.protocols) { option in
                     ProtocolCard(
                         option: option,
@@ -348,7 +356,7 @@ struct ConfigPanel: View {
             }
         }
         .padding(12)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Theme.canvas)
     }
 
     private var routeCountText: String {

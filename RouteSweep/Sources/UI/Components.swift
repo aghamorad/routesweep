@@ -27,11 +27,11 @@ struct SearchField: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
+                .fill(Theme.cardFill())
         )
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                .strokeBorder(Theme.cardStroke(), lineWidth: 0.5)
         )
     }
 }
@@ -186,14 +186,11 @@ struct ProtocolCard: View {
         .padding(9)
         .background(
             RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .fill(isSelected ? Theme.accent.opacity(0.07) : Color.primary.opacity(0.03))
+                .fill(Theme.cardFill(isSelected))
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .strokeBorder(
-                    isSelected ? Theme.accent.opacity(0.35) : Color.primary.opacity(0.07),
-                    lineWidth: 0.5
-                )
+                .strokeBorder(Theme.cardStroke(isSelected), lineWidth: isSelected ? 0.75 : 0.5)
         )
     }
 
@@ -256,9 +253,8 @@ struct EmptyState: View {
 
     var body: some View {
         VStack(spacing: 9) {
-            Image(systemName: icon)
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(.tertiary)
+            BrandMark(size: 40, glyph: icon)
+                .opacity(0.9)
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
             Text(message)

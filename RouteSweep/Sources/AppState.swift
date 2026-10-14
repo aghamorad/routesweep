@@ -18,6 +18,57 @@ enum Granularity: String, CaseIterable, Identifiable {
     }
 }
 
+/// Which of the two interfaces is on screen. Simple is for someone who has
+/// never had a reason to think about protocols or ports; it drives the same
+/// engine, on settings chosen for them.
+enum UIMode: String, CaseIterable, Identifiable {
+    case simple
+    case advanced
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .simple: return "Simple"
+        case .advanced: return "Advanced"
+        }
+    }
+}
+
+/// How much work the simple interface is allowed to do on the user's behalf.
+/// Each one is a real preset over granularity, protocols, ports and probes.
+enum SimpleDepth: String, CaseIterable, Identifiable {
+    case quick
+    case thorough
+    case careful
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .quick: return "Quick"
+        case .thorough: return "Thorough"
+        case .careful: return "Careful"
+        }
+    }
+
+    var blurb: String {
+        switch self {
+        case .quick:
+            return "One server per city, over the settings almost everything accepts. "
+                + "Minutes rather than an hour."
+        case .thorough:
+            return "Every datacenter in the countries below, over both TCP and UDP. "
+                + "This is what finds the routes the quick pass misses."
+        case .careful:
+            return "Everything Thorough does, plus a real page load through each tunnel. "
+                + "Slower, and it is the one that catches a route which connects but carries nothing."
+        }
+    }
+}
+
+private let uiModeDefaultsKey = "routesweep.uiMode"
+
 /// One selectable line in the server list. In city mode this stands for every
 /// datacenter in that city; in datacenter mode for a single machine.
 struct LocationRow: Identifiable, Hashable {
@@ -74,6 +125,39 @@ final class AppState: ObservableObject {
 
     @Published var banner: String?
 
+    // MARK: Interface mode
+
+    @Published var uiMode: UIMode =
+        UIMode(rawValue: UserDefaults.standard.string(forKey: uiModeDefaultsKey) ?? "") ?? .simple {
+        didSet {
+            guard uiMode != oldValue else { return }
+            UserDefaults.standard.set(uiMode.rawValue, forKey: uiModeDefaultsKey)
+            prepareSimpleMode()
+        }
+    }
+
+    /// The countries the simple interface is pointed at, by display name.
+    @Published var simpleCountries: Set<String> = [] {
+        didSet {
+            guard simpleCountries != oldValue else { return }
+            applySimpleCountries()
+        }
+    }
+
+    @Published var simpleDepth: SimpleDepth = .quick {
+        didSet {
+            guard simpleDepth != oldValue else { return }
+            applySimplePreset()
+        }
+    }
+
+    /// A spread of nearby and well-connected countries, used only until the
+    /// user picks for themselves.
+    static let starterCountries = [
+        "Turkey", "United Arab Emirates", "Armenia", "Georgia",
+        "Germany", "Netherlands", "France", "Qatar",
+    ]
+
     let engine = SweepEngine()
 
     private var provider: any VPNProvider { ProviderRegistry.provider(for: providerKind) }
@@ -109,6 +193,97 @@ final class AppState: ObservableObject {
         } else if !status.installed {
             banner = status.detail
         }
+
+        // A simple-mode preset applied before the protocol list arrived would
+        // have pinned ports nothing offers, so it is re-derived here.
+        prepareSimpleMode()
+    }
+
+    // MARK: - Simple interface
+
+    /// Everything the simple interface needs in place: somewhere to look, and
+    /// settings that match the depth it is set to.
+    func prepareSimpleMode() {
+        guard uiMode == .simple else { return }
+
+        if simpleCountries.isEmpty {
+            let known = Set(countries)
+            simpleCountries.formUnion(Self.starterCountries.filter(known.contains))
+            // Nothing off the starter list is on offer; take a few rather than
+            // leaving the user facing a dead button.
+            if simpleCountries.isEmpty { simpleCountries.formUnion(countries.prefix(4)) }
+        }
+
+        applySimplePreset()
+    }
+
+    /// Turns the three simple choices into the engine's real settings.
+    func applySimplePreset() {
+        let depth = simpleDepth
+        granularity = depth == .quick ? .city : .datacenter
+
+        let supported = Set(protocols.map(\.id))
+        var wanted: Set<String>
+        switch depth {
+        case .quick: wanted = ["tcp"]
+        case .thorough: wanted = ["tcp", "udp"]
+        case .careful: wanted = supported
+        }
+        wanted.formIntersection(supported)
+        selectedProtocols = wanted.isEmpty ? supported : wanted
+
+        // Derived from the protocol choice above, so it is read after it.
+        if availablePorts.isEmpty {
+            // Provider with no port axis: one route per protocol.
+            selectedPorts = []
+        } else {
+            let preferred: Set<Int>
+            switch depth {
+            case .quick: preferred = [443]
+            case .thorough: preferred = [443, 80, 1194]
+            case .careful: preferred = Set(commonPorts)
+            }
+            let pinned = preferred.intersection(Set(availablePorts))
+            selectedPorts = pinned.isEmpty ? Set(availablePorts) : pinned
+        }
+
+        switch depth {
+        case .quick:
+            options.runFetchProbe = false
+            options.pingCount = 3
+            options.settleSeconds = 0
+        case .thorough:
+            options.runFetchProbe = true
+            options.pingCount = 4
+            options.settleSeconds = 0.5
+        case .careful:
+            options.runFetchProbe = true
+            options.pingCount = 8
+            options.settleSeconds = 1.5
+        }
+        options.randomizeOrder = false
+
+        applySimpleCountries()
+    }
+
+    /// Re-applies the simple picks. Selection keys are not comparable across
+    /// granularities, so this runs again after any change to either.
+    func applySimpleCountries() {
+        searchText = ""
+        selectedKeys.removeAll()
+        let known = Set(countries)
+        for country in simpleCountries.sorted() where known.contains(country) {
+            select(country: country)
+        }
+    }
+
+    /// Countries the provider offers, each with a flag where it has a code.
+    var countryChoices: [(name: String, flag: String?)] {
+        var flags: [String: String] = [:]
+        for loc in locations {
+            if flags[loc.country] == nil, let flag = loc.flag { flags[loc.country] = flag }
+        }
+        return countries.map { (name: $0, flag: flags[$0]) }
     }
 
     private func resetForProviderChange() {

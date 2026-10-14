@@ -150,8 +150,11 @@ struct ResultsPanel: View {
                     icon: "point.topleft.down.to.point.bottomright.curvepath",
                     title: "No routes tested yet",
                     message: "Pick servers, protocols and ports on the left, then run a sweep. "
-                        + "Each route is connected, measured, and torn down in turn."
+                        + "Each route is connected, measured, and torn down in turn. "
+                        + "If the settings are more than you want to think about, switch to Simple "
+                        + "at the top of the window."
                 )
+                .background(Theme.canvas)
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
