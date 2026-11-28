@@ -43,14 +43,13 @@ struct ResultsPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             summaryStrip
-            Divider()
+            Divider().opacity(0.35)
             tableArea
             if let selected = selectedResult {
-                Divider()
+                Divider().opacity(0.35)
                 detailBar(selected)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
     }
 
     private var selectedResult: SweepResult? {
@@ -149,12 +148,10 @@ struct ResultsPanel: View {
                 EmptyState(
                     icon: "point.topleft.down.to.point.bottomright.curvepath",
                     title: "No routes tested yet",
-                    message: "Pick servers, protocols and ports on the left, then run a sweep. "
-                        + "Each route is connected, measured, and torn down in turn. "
-                        + "If the settings are more than you want to think about, switch to Simple "
-                        + "at the top of the window."
+                    message: state.providerManagesSystemTunnel
+                        ? "Pick servers, protocols and ports on the left, then run a sweep. Each route is connected, measured, and torn down in turn."
+                        : "Pick Surfshark countries or clusters on the left, then run a sweep. Servers are probed directly without touching your active VPN."
                 )
-                .background(Theme.canvas)
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {

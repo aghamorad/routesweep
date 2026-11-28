@@ -3,6 +3,7 @@ import Foundation
 // MARK: - Providers
 
 enum ProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case surfshark
     case windscribe
     case expressvpn
 
@@ -10,6 +11,7 @@ enum ProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var displayName: String {
         switch self {
+        case .surfshark: return "Surfshark"
         case .windscribe: return "Windscribe"
         case .expressvpn: return "ExpressVPN"
         }
@@ -17,6 +19,7 @@ enum ProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var supportsPorts: Bool {
         switch self {
+        case .surfshark: return false
         case .windscribe: return true
         case .expressvpn: return false
         }

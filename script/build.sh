@@ -61,6 +61,10 @@ cp "$ROOT_DIR/Resources/Icon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Windscribe's own `locations` command answers with an empty payload on macOS,
 # so the shipped list is the primary source, not a fallback.
 cp "$ROOT_DIR/Resources/locations.json" "$APP/Contents/Resources/locations.json"
+cp "$ROOT_DIR/Resources/surfshark_clusters.json" "$APP/Contents/Resources/surfshark_clusters.json"
+COMMIT_SHA="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+/usr/libexec/PlistBuddy -c "Add :RouteSweepSourceCommit string $COMMIT_SHA" "$APP/Contents/Info.plist" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :RouteSweepSourceCommit $COMMIT_SHA" "$APP/Contents/Info.plist"
 
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 \
   || echo "warning: ad-hoc codesign failed; the app will still run locally." >&2

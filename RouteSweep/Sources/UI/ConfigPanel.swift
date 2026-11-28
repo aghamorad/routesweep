@@ -12,14 +12,12 @@ struct ConfigPanel: View {
                     protocolsSection
                     optionsSection
                 }
-                .padding(12)
+                .padding(14)
             }
 
-            Divider()
+            Divider().opacity(0.35)
             runBar
         }
-        .frame(width: Theme.panelWidth)
-        .background(Theme.canvas)
     }
 
     // MARK: - Provider
@@ -74,11 +72,15 @@ struct ConfigPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(8)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.6)
         )
     }
 
@@ -104,15 +106,15 @@ struct ConfigPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader("Servers") {
                 HStack(spacing: 6) {
-                    if state.providerKind == .windscribe {
+                    if state.providerKind == .windscribe || state.providerKind == .surfshark {
                         Button {
-                            state.refreshWindscribeLocations()
+                            state.refreshProviderLocations()
                         } label: {
                             Image(systemName: "arrow.triangle.2.circlepath")
                                 .font(.system(size: 10))
                         }
                         .buttonStyle(.plain)
-                        .help("Re-download the Windscribe server list")
+                        .help("Re-download the \(state.providerKind.displayName) server list")
                     }
                     Text("\(state.selectedKeys.count) of \(state.rows.count)")
                         .font(Theme.metric(10))
@@ -186,12 +188,12 @@ struct ConfigPanel: View {
         }
         .frame(height: 210)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.primary.opacity(0.035))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
         )
     }
 
@@ -342,8 +344,7 @@ struct ConfigPanel: View {
                     Label("Stop", systemImage: "stop.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.color(for: .failed), prominent: true))
             } else {
                 Button {
                     state.startSweep()
@@ -351,14 +352,11 @@ struct ConfigPanel: View {
                     Label("Run sweep", systemImage: "bolt.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
+                .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.accent, prominent: true))
                 .disabled(state.targets.isEmpty || !state.status.isDrivable)
             }
         }
-        .padding(12)
-        .background(Theme.canvas)
+        .padding(14)
     }
 
     private var routeCountText: String {

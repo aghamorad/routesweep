@@ -77,6 +77,11 @@ stage_app() {
   cp "$ROOT_DIR/RouteSweep/Info.plist" "$dest/Contents/Info.plist"
   cp "$ROOT_DIR/Resources/Icon.icns" "$dest/Contents/Resources/AppIcon.icns"
   cp "$ROOT_DIR/Resources/locations.json" "$dest/Contents/Resources/locations.json"
+  cp "$ROOT_DIR/Resources/surfshark_clusters.json" "$dest/Contents/Resources/surfshark_clusters.json"
+  local commit_sha
+  commit_sha="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  /usr/libexec/PlistBuddy -c "Add :RouteSweepSourceCommit string $commit_sha" "$dest/Contents/Info.plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :RouteSweepSourceCommit $commit_sha" "$dest/Contents/Info.plist"
   chmod +x "$dest/Contents/MacOS/RouteSweep"
   codesign --force --deep --sign - "$dest" >/dev/null 2>&1 \
     || echo "warning: ad-hoc codesign failed for $dest" >&2

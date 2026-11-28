@@ -87,7 +87,7 @@ final class AppState: ObservableObject {
 
     // MARK: Provider
 
-    @Published var providerKind: ProviderKind = .windscribe {
+    @Published var providerKind: ProviderKind = .surfshark {
         didSet {
             guard providerKind != oldValue else { return }
             resetForProviderChange()
@@ -95,6 +95,8 @@ final class AppState: ObservableObject {
     }
     @Published private(set) var status: ProviderStatus = .unavailable
     @Published private(set) var isRefreshing = false
+
+    var providerManagesSystemTunnel: Bool { provider.managesSystemTunnel }
 
     // MARK: Locations
 
@@ -239,11 +241,14 @@ final class AppState: ObservableObject {
         let supported = Set(protocols.map(\.id))
         var wanted: Set<String>
         switch depth {
-        case .quick: wanted = ["tcp"]
-        case .thorough: wanted = ["tcp", "udp"]
+        case .quick: wanted = ["tcp", "wireguard", "openvpntcp"]
+        case .thorough: wanted = ["tcp", "udp", "wireguard", "openvpntcp", "openvpnudp"]
         case .careful: wanted = supported
         }
         wanted.formIntersection(supported)
+        if depth == .quick, providerKind == .surfshark, supported.contains("openvpntcp") {
+            wanted = ["openvpntcp"]
+        }
         selectedProtocols = wanted.isEmpty ? supported : wanted
 
         // Derived from the protocol choice above, so it is read after it.
@@ -406,7 +411,7 @@ final class AppState: ObservableObject {
 
         for row in rows {
             let pins: [(VPNLocation, String)] = granularity == .city
-                ? [(row.representative, row.representative.cityConnectID)]
+                ? [(row.representative, active.kind == .surfshark ? row.representative.connectID : row.representative.cityConnectID)]
                 : row.members.map { ($0, $0.connectID) }
 
             for (location, identifier) in pins {
@@ -437,8 +442,11 @@ final class AppState: ObservableObject {
         out.append(target)
     }
 
-    /// Rough wall-clock estimate: connect plus probes plus teardown per route.
+    /// Rough wall-clock estimate: direct probe (~2.2s) or connect + probes + teardown.
     var estimatedSeconds: Double {
+        if !provider.managesSystemTunnel {
+            return Double(targets.count) * 2.2
+        }
         let perRoute = min(options.connectTimeout, 14)
             + options.settleSeconds
             + Double(options.pingCount) * 0.5
@@ -494,17 +502,26 @@ final class AppState: ObservableObject {
         engine.measureBaseline(probeHost: probeHost, probeURL: probeURL, options: options)
     }
 
-    // MARK: - Windscribe list refresh
+    // MARK: - Server list refresh
 
-    func refreshWindscribeLocations() {
-        guard providerKind == .windscribe else { return }
+    func refreshProviderLocations() {
         isRefreshing = true
+        let kind = providerKind
         Task {
             defer { isRefreshing = false }
             do {
-                let count = try await WindscribeProvider.refreshLocations()
-                locations = await WindscribeProvider().loadLocations()
-                banner = "Server list refreshed: \(count) datacenters."
+                switch kind {
+                case .windscribe:
+                    let count = try await WindscribeProvider.refreshLocations()
+                    locations = await WindscribeProvider().loadLocations()
+                    banner = "Windscribe server list refreshed: \(count) datacenters."
+                case .surfshark:
+                    let count = try await SurfsharkProvider.refreshLocations()
+                    locations = await SurfsharkProvider().loadLocations()
+                    banner = "Surfshark server list refreshed: \(count) clusters."
+                case .expressvpn:
+                    await refreshAll()
+                }
             } catch {
                 banner = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             }

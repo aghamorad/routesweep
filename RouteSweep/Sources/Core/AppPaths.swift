@@ -18,6 +18,10 @@ enum AppPaths {
         supportDirectory.appendingPathComponent("locations.json")
     }
 
+    static var cachedSurfsharkLocations: URL {
+        supportDirectory.appendingPathComponent("surfshark_clusters.json")
+    }
+
     static var historyFile: URL {
         supportDirectory.appendingPathComponent("history.json")
     }
@@ -25,6 +29,10 @@ enum AppPaths {
     /// The copy shipped inside the .app, used when no refresh has been run.
     static var bundledLocations: URL? {
         Bundle.main.url(forResource: "locations", withExtension: "json")
+    }
+
+    static var bundledSurfsharkLocations: URL? {
+        Bundle.main.url(forResource: "surfshark_clusters", withExtension: "json")
     }
 
     /// ~/Documents/RouteSweep — kept out of Application Support on purpose, so

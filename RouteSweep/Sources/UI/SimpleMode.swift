@@ -17,38 +17,45 @@ struct SimplePanel: View {
                 .padding(14)
             }
 
-            Divider()
+            Divider().opacity(0.35)
             runBar
         }
-        .frame(width: Theme.panelWidth)
-        .background(Theme.canvas)
     }
 
     // MARK: Intro
 
     private var intro: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 BrandMark(size: 26)
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Find your best route")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
                     Text("No settings to understand")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
             }
 
+            Picker("", selection: $state.providerKind) {
+                ForEach(ProviderKind.allCases) { kind in
+                    Text(kind.displayName).tag(kind)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(state.engine.isRunning)
+
             Text(
-                "The same server can be unusable on one protocol and fine on another, and the "
-                    + "provider's app picks for you in silence. This tries them and keeps the one "
-                    + "that survived."
+                state.providerManagesSystemTunnel
+                    ? "The same server can be unusable on one protocol and fine on another. This tries them one by one and keeps the best."
+                    : "Surfshark direct check tests each server cluster's reachability and ping directly without disconnecting your active VPN."
             )
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
+        .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
@@ -56,7 +63,7 @@ struct SimplePanel: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.28), lineWidth: 0.5)
+                .strokeBorder(Theme.accent.opacity(0.28), lineWidth: 0.6)
         )
     }
 
@@ -117,14 +124,14 @@ struct SimplePanel: View {
                 .padding(7)
             }
         }
-        .frame(height: 112)
+        .frame(height: 118)
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.primary.opacity(0.04))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.6)
         )
     }
 
@@ -213,8 +220,7 @@ struct SimplePanel: View {
                     Label("Stop", systemImage: "stop.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.color(for: .failed), prominent: true))
             } else {
                 Button {
                     state.startSweep()
@@ -222,16 +228,13 @@ struct SimplePanel: View {
                     Label("Find my best route", systemImage: "bolt.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
+                .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.accent, prominent: true))
                 .disabled(state.targets.isEmpty || !state.status.isDrivable)
             }
 
             Hint(idleHint, icon: idleHintIcon)
         }
         .padding(14)
-        .background(Theme.canvas)
     }
 
     private var runningSummary: some View {
@@ -289,6 +292,9 @@ struct SimplePanel: View {
             return "This client offers nothing to try with the current settings. "
                 + "Press Refresh, or switch to Advanced to see what it reported."
         }
+        if !state.providerManagesSystemTunnel {
+            return "Checks Surfshark server clusters directly (\(estimateText)) without disconnecting your active VPN."
+        }
         if state.estimatedSeconds > 900 {
             return "This is a long sweep and your VPN will reconnect throughout it. "
                 + "If you would rather start smaller, pick fewer countries."
@@ -334,27 +340,25 @@ struct SimpleResults: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.canvas)
     }
 
     // MARK: Before
 
     private var beforeYouStart: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        BrandMark(size: 30)
+                    HStack(spacing: 10) {
+                        BrandMark(size: 32)
                         Text("Nothing tested yet")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 18, weight: .bold, design: .rounded))
                     }
                     Text(
-                        "Pick a few countries on the left and press Find my best route. "
-                            + "RouteSweep works through every combination one at a time: connect, measure, "
-                            + "disconnect, next. It takes a few minutes, and your connection will flicker "
-                            + "the whole way through."
+                        state.providerManagesSystemTunnel
+                            ? "Pick a few countries on the left and press Find my best route. RouteSweep works through each combination one at a time: connect, measure, disconnect, next."
+                            : "Pick a few countries on the left and press Find my best route. Surfshark mode checks each server cluster directly in seconds and leaves your active VPN untouched."
                     )
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -407,8 +411,9 @@ struct SimpleResults: View {
                 total: Double(max(engine.totalCount, 1))
             )
             .frame(width: 260)
-            Text("Leave the app open and let the VPN flicker. Closing it mid-sweep leaves "
-                 + "your connection on whichever route it reached last.")
+            Text(state.providerManagesSystemTunnel
+                 ? "Leave the app open and let the VPN flicker. Closing it mid-sweep leaves your connection on whichever route it reached last."
+                 : "Probing Surfshark server clusters directly. Your current VPN stays connected the whole time.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -511,15 +516,15 @@ struct SimpleResults: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(16)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(tint.opacity(0.10))
+            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                .fill(tint.opacity(0.11))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(tint.opacity(0.35), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                .strokeBorder(tint.opacity(0.38), lineWidth: 0.8)
         )
     }
 
@@ -670,6 +675,10 @@ private func plainReason(_ result: SweepResult) -> String {
 }
 
 private func useInstructions(_ target: RouteTarget) -> String {
+    if target.provider == .surfshark {
+        let place = target.location.city.isEmpty ? target.location.country : "\(target.location.city), \(target.location.country)"
+        return "Open Surfshark, pick \(place), and set Protocol to \(target.proto.uppercased()) in Settings → VPN Settings."
+    }
     var line = "In \(target.provider.displayName), connect to “\(target.identifier)”."
     if let port = target.port {
         line += " Then set the protocol to \(target.proto.uppercased()) on port \(port) — "
@@ -733,15 +742,15 @@ private struct CountryChip: View {
                 Text(name)
                     .font(.system(size: 11, weight: isOn ? .semibold : .regular))
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                Capsule()
                     .fill(Theme.cardFill(isOn))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Theme.cardStroke(isOn), lineWidth: isOn ? 1 : 0.5)
+                Capsule()
+                    .strokeBorder(Theme.cardStroke(isOn), lineWidth: isOn ? 1 : 0.6)
             )
             .foregroundStyle(isOn ? Theme.accent : Color.primary.opacity(0.85))
         }

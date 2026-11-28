@@ -10,6 +10,11 @@ protocol VPNProvider: Sendable {
     var kind: ProviderKind { get }
     var displayName: String { get }
 
+    /// True for providers driven by connecting/disconnecting the OS VPN tunnel
+    /// (Windscribe, ExpressVPN). False for providers that test server clusters
+    /// directly without disconnecting the user's active VPN (Surfshark).
+    var managesSystemTunnel: Bool { get }
+
     /// Is the client present, is the account signed in, what is the tunnel doing.
     func probeStatus() async -> ProviderStatus
 
@@ -31,24 +36,40 @@ protocol VPNProvider: Sendable {
     func disconnect() async
     func tunnelState() async -> TunnelState
 
+    /// Direct non-destructive route probe used when `managesSystemTunnel == false`.
+    func probeDirectRoute(
+        _ target: RouteTarget,
+        options: SweepOptions,
+        probeHost: String,
+        probeURL: String
+    ) async -> SweepResult?
+
     /// The address the world sees. Differs from the ISP address when the
     /// tunnel is really carrying traffic.
     func publicIP() async -> String?
 }
 
 extension VPNProvider {
+    var managesSystemTunnel: Bool { true }
     func prepare(_ target: RouteTarget) async throws {}
     func publicIP() async -> String? { nil }
+    func probeDirectRoute(
+        _ target: RouteTarget,
+        options: SweepOptions,
+        probeHost: String,
+        probeURL: String
+    ) async -> SweepResult? { nil }
 }
 
 enum ProviderRegistry {
     static let all: [any VPNProvider] = [
+        SurfsharkProvider(),
         WindscribeProvider(),
         ExpressVPNProvider(),
     ]
 
     static func provider(for kind: ProviderKind) -> any VPNProvider {
-        all.first { $0.kind == kind } ?? WindscribeProvider()
+        all.first { $0.kind == kind } ?? SurfsharkProvider()
     }
 }
 

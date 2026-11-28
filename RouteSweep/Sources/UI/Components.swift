@@ -23,15 +23,15 @@ struct SearchField: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            Capsule()
                 .fill(Theme.cardFill())
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Theme.cardStroke(), lineWidth: 0.5)
+            Capsule()
+                .strokeBorder(Theme.cardStroke(), lineWidth: 0.6)
         )
     }
 }
@@ -84,8 +84,8 @@ struct LocationRowView: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isSelected ? Theme.accent.opacity(0.13) : Color.clear)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isSelected ? Theme.accent.opacity(0.14) : Color.clear)
             )
         }
         .buttonStyle(.plain)
@@ -115,17 +115,17 @@ struct PortChip: View {
         Button(action: onToggle) {
             Text("\(port)")
                 .font(Theme.metric(11, weight: isSelected ? .semibold : .regular))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    Capsule()
                         .fill(isSelected ? Theme.accent.opacity(0.20) : Color.primary.opacity(0.06))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    Capsule()
                         .strokeBorder(
-                            isSelected ? Theme.accent.opacity(0.7) : Color.primary.opacity(0.08),
-                            lineWidth: isSelected ? 1 : 0.5
+                            isSelected ? Theme.accent.opacity(0.7) : Color.primary.opacity(0.09),
+                            lineWidth: isSelected ? 1 : 0.6
                         )
                 )
                 .foregroundStyle(isSelected ? Theme.accent : Color.primary.opacity(0.8))

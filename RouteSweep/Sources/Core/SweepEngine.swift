@@ -36,6 +36,7 @@ final class SweepEngine: ObservableObject {
     var onFinish: ((Bool) -> Void)?
 
     private var task: Task<Void, Never>?
+    private var activeProvider: (any VPNProvider)?
 
     /// How often the tunnel state is re-read while waiting for it to settle.
     private let pollInterval: Double = 0.25
@@ -68,11 +69,37 @@ final class SweepEngine: ObservableObject {
     }
 
     func stop() {
+        let provider = activeProvider
+        let managedTunnel = provider?.managesSystemTunnel ?? false
         task?.cancel()
         task = nil
         isRunning = false
         phase = .idle
-        activity = "Stopped"
+        currentTarget = nil
+
+        guard managedTunnel, let provider else {
+            activeProvider = nil
+            activity = "Stopped"
+            onFinish?(false)
+            return
+        }
+
+        activity = "Closing tunnel…"
+        Task { [weak self] in
+            guard let self else { return }
+            await provider.disconnect()
+            self.activeProvider = nil
+            self.activity = "Stopped"
+            self.onFinish?(false)
+        }
+    }
+
+    private func finish(completed: Bool) {
+        isRunning = false
+        phase = .idle
+        currentTarget = nil
+        task = nil
+        onFinish?(completed)
     }
 
     /// Measure the network with no tunnel up, so every route has a reference.
@@ -117,12 +144,36 @@ final class SweepEngine: ObservableObject {
         probeHost: String,
         probeURL: String
     ) async {
-        defer {
-            let completed = !Task.isCancelled
-            isRunning = false
-            phase = .idle
-            currentTarget = nil
-            onFinish?(completed)
+        activeProvider = provider
+
+        // Direct endpoint providers (e.g. Surfshark) probe cluster hostnames
+        // directly without touching the OS tunnel or disconnecting an active VPN.
+        if !provider.managesSystemTunnel {
+            for (index, target) in targets.enumerated() {
+                if Task.isCancelled { break }
+                currentTarget = target
+                activity = "Checking \(index + 1) of \(targets.count) · \(target.location.city)"
+                phase = .measuring
+
+                if let sample = await provider.probeDirectRoute(
+                    target, options: options, probeHost: probeHost, probeURL: probeURL
+                ) {
+                    if Task.isCancelled { break }
+                    results.append(sample)
+                    completedCount = index + 1
+                }
+
+                if Task.isCancelled { break }
+                if index < targets.count - 1 {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            activity = "Finished"
+            activeProvider = nil
+            finish(completed: true)
+            return
         }
 
         // Start from a known state; a tunnel left up by an earlier run would
@@ -154,11 +205,15 @@ final class SweepEngine: ObservableObject {
             }
         }
 
+        guard !Task.isCancelled else { return }
+
         // Never leave the machine on a route the user did not pick.
         phase = .disconnecting
         await provider.disconnect()
         _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
-        activity = Task.isCancelled ? "Stopped" : "Finished"
+        activity = "Finished"
+        activeProvider = nil
+        finish(completed: true)
     }
 
     /// Returns a failure description, or nil when the route came up.
@@ -249,10 +304,17 @@ final class SweepEngine: ObservableObject {
         options: SweepOptions
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
+        var consecutiveUnknown = 0
         while Date() < deadline {
             if Task.isCancelled { return false }
             let state = await provider.tunnelState()
             if state == target { return true }
+            if state == .unknown {
+                consecutiveUnknown += 1
+                if consecutiveUnknown >= 8 { return false }
+            } else {
+                consecutiveUnknown = 0
+            }
             // A route that has fallen back to Disconnected will never reach
             // Connected, so stop burning the deadline. Confirmed one poll
             // later, because providers report Disconnected for a beat before
