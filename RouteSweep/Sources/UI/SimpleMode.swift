@@ -25,18 +25,7 @@ struct SimplePanel: View {
     // MARK: Intro
 
     private var intro: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                BrandMark(size: 26)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Find your best route")
-                        .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    Text("No settings to understand")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
+        VStack(alignment: .leading, spacing: 8) {
             Picker("", selection: $state.providerKind) {
                 ForEach(ProviderKind.allCases) { kind in
                     Text(kind.displayName).tag(kind)
@@ -48,21 +37,21 @@ struct SimplePanel: View {
 
             Text(
                 state.providerManagesSystemTunnel
-                    ? "The same server can be unusable on one protocol and fine on another. This tries them one by one and keeps the best."
-                    : "Surfshark direct check tests each server cluster's reachability and ping directly without disconnecting your active VPN."
+                    ? "Tries each server and protocol one by one and keeps the best."
+                    : "Probes Surfshark clusters directly without disconnecting your active VPN."
             )
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(13)
+        .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
                 .fill(Theme.accent.opacity(0.10))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
                 .strokeBorder(Theme.accent.opacity(0.28), lineWidth: 0.6)
         )
     }
@@ -374,9 +363,12 @@ struct SimpleResults: View {
                 )
                 ExplainRow(
                     number: 2,
-                    title: "It tries one route at a time",
-                    text: "A VPN can only hold one connection at once, so the sweep goes in order. "
-                        + "That is why it is slow, and why you will see your connection drop and come back."
+                    title: state.providerManagesSystemTunnel
+                        ? "It tries one route at a time"
+                        : "Your active VPN stays connected",
+                    text: state.providerManagesSystemTunnel
+                        ? "A VPN can only hold one connection at once, so the sweep goes in order. That is why it takes a few minutes and why your connection drops and comes back."
+                        : "Surfshark mode checks DNS, TCP port reachability (1443/443), and live ping directly to each server cluster — it finishes in seconds and never touches your current VPN."
                 )
                 ExplainRow(
                     number: 3,

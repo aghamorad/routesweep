@@ -64,7 +64,7 @@ struct ContentView: View {
             .padding(.top, 8)
             .padding(.bottom, 10)
         }
-        .frame(minWidth: 1000, minHeight: 680)
+        .frame(minWidth: 1000, minHeight: 740)
         .task { await state.loadIfNeeded() }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
