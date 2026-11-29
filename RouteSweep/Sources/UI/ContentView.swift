@@ -18,8 +18,8 @@ struct ContentView: View {
                 }
                 .frame(width: Theme.panelWidth)
                 .background {
-                    RouteVibrancyBackground(material: .sidebar)
-                    Theme.windowGround(colorScheme)
+                    RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
+                        .fill(Theme.windowGround(colorScheme))
                 }
                 .clipShape(RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous))
                 .routeGlassChrome(
@@ -27,7 +27,7 @@ struct ContentView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
-                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.35), lineWidth: 0.75)
+                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.35), lineWidth: 0.75)
                 )
 
                 VStack(spacing: 0) {
@@ -53,8 +53,8 @@ struct ContentView: View {
                 }
                 .frame(minWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
                 .background {
-                    RouteVibrancyBackground(material: .underWindowBackground)
-                    Theme.stageSurface(colorScheme)
+                    RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
+                        .fill(Theme.stageSurface(colorScheme))
                 }
                 .clipShape(RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous))
                 .routeGlassChrome(
@@ -62,13 +62,11 @@ struct ContentView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
-                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.35), lineWidth: 0.75)
+                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.35), lineWidth: 0.75)
                 )
             }
+            .padding(6)
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
         .ignoresSafeArea(.all, edges: .top)
         .background(Color.clear)
         .frame(minWidth: 1020, minHeight: 740)

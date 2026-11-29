@@ -238,21 +238,28 @@ struct HoveringGlassWindowAccessor: NSViewRepresentable {
             }
 
             if let themeFrame = window.contentView?.superview {
-                clearTitlebarChrome(in: themeFrame, contentView: window.contentView)
+                clearTitlebarChrome(in: themeFrame)
             }
         }
 
-        private func clearTitlebarChrome(in root: NSView, contentView: NSView?) {
-            for sub in root.subviews where sub !== contentView {
-                let name = String(describing: type(of: sub))
-                if name.contains("Titlebar") || name.contains("Toolbar") || sub is NSVisualEffectView {
-                    sub.wantsLayer = true
-                    sub.layer?.backgroundColor = NSColor.clear.cgColor
-                    if let vev = sub as? NSVisualEffectView {
-                        vev.state = .inactive
-                        vev.alphaValue = 0
+        private func clearTitlebarChrome(in themeFrame: NSView) {
+            for subview in themeFrame.subviews {
+                let className = NSStringFromClass(type(of: subview))
+                if className.contains("TitlebarContainer") {
+                    subview.wantsLayer = true
+                    subview.layer?.backgroundColor = NSColor.clear.cgColor
+                    for child in subview.subviews {
+                        let childClass = NSStringFromClass(type(of: child))
+                        if child is NSVisualEffectView || childClass.contains("Backdrop") || childClass.contains("Background") {
+                            child.isHidden = true
+                        } else if childClass.contains("TitlebarView") {
+                            child.wantsLayer = true
+                            child.layer?.backgroundColor = NSColor.clear.cgColor
+                            for grand in child.subviews where grand is NSVisualEffectView {
+                                grand.isHidden = true
+                            }
+                        }
                     }
-                    clearTitlebarChrome(in: sub, contentView: contentView)
                 }
             }
         }
