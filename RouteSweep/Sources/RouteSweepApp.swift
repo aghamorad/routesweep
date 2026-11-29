@@ -8,8 +8,9 @@ struct RouteSweepApp: App {
         WindowGroup("RouteSweep: find the VPN route that survives") {
             ContentView()
                 .environmentObject(state)
+                .background(HoveringGlassWindowAccessor())
         }
-        .windowToolbarStyle(.unified)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .newItem) {
                 Button("Run Sweep") { state.startSweep() }

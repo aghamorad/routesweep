@@ -227,6 +227,10 @@ struct ProviderStatus: Sendable {
     /// Provider-specific warnings the user has to act on (e.g. ExpressVPN's
     /// daemon not running). Shown prominently, never auto-fixed.
     var advisory: String?
+    /// Detected macOS app version (e.g. "2.25.8", "4.31.0", "14.3.1").
+    var appVersion: String? = nil
+    /// Resolved `.app` bundle path when installed on macOS.
+    var appPath: String? = nil
 
     var isDrivable: Bool { installed && loggedIn }
 

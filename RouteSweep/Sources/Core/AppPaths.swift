@@ -22,6 +22,10 @@ enum AppPaths {
         supportDirectory.appendingPathComponent("surfshark_clusters.json")
     }
 
+    static var cachedExpressRegions: URL {
+        supportDirectory.appendingPathComponent("expressvpn_regions.txt")
+    }
+
     static var historyFile: URL {
         supportDirectory.appendingPathComponent("history.json")
     }

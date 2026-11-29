@@ -10,9 +10,9 @@ enum Theme {
     static let accentDeep = Color(red: 0.16, green: 0.46, blue: 0.86)
     static let accentWarm = Color(red: 0.98, green: 0.63, blue: 0.25)
 
-    static let panelWidth: CGFloat = 348
+    static let panelWidth: CGFloat = 354
     static let corner: CGFloat = 18
-    static let panelCorner: CGFloat = 22
+    static let panelCorner: CGFloat = 28
     static let controlCorner: CGFloat = 12
 
     static let brandGradient = LinearGradient(
@@ -162,6 +162,170 @@ struct RouteCapsuleButtonStyle: ButtonStyle {
             .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1.0) : 0.45)
             .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+// MARK: - Hovering Liquid Glass Window & Detected Clients Picker
+
+struct HoveringGlassWindowAccessor: NSViewRepresentable {
+    func makeNSView(context: Context) -> AccessorView { AccessorView() }
+    func updateNSView(_ nsView: AccessorView, context: Context) {
+        nsView.configureIfAttached()
+    }
+
+    final class AccessorView: NSView {
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configureIfAttached()
+            DispatchQueue.main.async { [weak self] in self?.configureIfAttached() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.configureIfAttached()
+            }
+        }
+
+        deinit {
+            for token in observers {
+                NotificationCenter.default.removeObserver(token)
+            }
+        }
+
+        func configureIfAttached() {
+            guard let window else { return }
+            installObservers(for: window)
+            applyChrome(to: window)
+        }
+
+        private func installObservers(for window: NSWindow) {
+            guard observers.isEmpty else { return }
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let window else { return }
+                    window.isOpaque = true
+                    window.backgroundColor = NSColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1.0)
+                }
+            })
+            observers.append(nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window else { return }
+                    self.applyChrome(to: window)
+                }
+            })
+            observers.append(nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window else { return }
+                    self.applyChrome(to: window)
+                }
+            })
+        }
+
+        private func applyChrome(to window: NSWindow) {
+            let isFullScreen = window.styleMask.contains(.fullScreen)
+            window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+            window.collectionBehavior.insert(.fullScreenPrimary)
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.isMovableByWindowBackground = true
+            window.standardWindowButton(.zoomButton)?.isEnabled = true
+            window.standardWindowButton(.zoomButton)?.isHidden = false
+
+            if !isFullScreen {
+                window.isOpaque = false
+                window.backgroundColor = .clear
+                window.hasShadow = false
+            }
+
+            if let themeFrame = window.contentView?.superview {
+                clearTitlebarChrome(in: themeFrame, contentView: window.contentView)
+            }
+        }
+
+        private func clearTitlebarChrome(in root: NSView, contentView: NSView?) {
+            for sub in root.subviews where sub !== contentView {
+                let name = String(describing: type(of: sub))
+                if name.contains("Titlebar") || name.contains("Toolbar") || sub is NSVisualEffectView {
+                    sub.wantsLayer = true
+                    sub.layer?.backgroundColor = NSColor.clear.cgColor
+                    if let vev = sub as? NSVisualEffectView {
+                        vev.state = .inactive
+                        vev.alphaValue = 0
+                    }
+                    clearTitlebarChrome(in: sub, contentView: contentView)
+                }
+            }
+        }
+    }
+}
+
+struct DetectedClientsPicker: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(ProviderKind.allCases) { kind in
+                let st = state.providerStatuses[kind]
+                let isSelected = state.providerKind == kind
+                let dotColor: Color = {
+                    guard let st else { return Color.secondary.opacity(0.4) }
+                    if st.tunnel == .connected || st.isDrivable { return Theme.color(for: .excellent) }
+                    if st.installed { return Theme.color(for: .usable) }
+                    return Color.secondary.opacity(0.4)
+                }()
+                let subtitle: String = {
+                    guard let st else { return "Checking…" }
+                    if !st.installed { return "Not found" }
+                    if kind == .surfshark { return "Direct" }
+                    if st.tunnel == .connected { return "Connected" }
+                    if st.loggedIn { return "Ready" }
+                    if st.detail.lowercased().contains("signing in") { return "Signing in" }
+                    return "Sign in"
+                }()
+
+                Button {
+                    guard !state.engine.isRunning else { return }
+                    state.providerKind = kind
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(dotColor)
+                                .frame(width: 6.5, height: 6.5)
+                            Text(kind.displayName)
+                                .font(.system(size: 11, weight: isSelected ? .bold : .semibold))
+                                .lineLimit(1)
+                        }
+                        HStack(spacing: 3) {
+                            Text(subtitle)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(isSelected ? Theme.accent : .secondary)
+                                .lineLimit(1)
+                            if let ver = st?.appVersion, !ver.isEmpty {
+                                Text("v\(ver)")
+                                    .font(.system(size: 9, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(isSelected ? Theme.accent.opacity(0.18) : Color.primary.opacity(0.05))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(isSelected ? Theme.accent.opacity(0.70) : Color.primary.opacity(0.10), lineWidth: isSelected ? 1.1 : 0.6)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(state.engine.isRunning)
+                .help(st?.detail ?? kind.displayName)
+            }
+        }
     }
 }
 

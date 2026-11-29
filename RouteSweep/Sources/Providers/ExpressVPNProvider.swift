@@ -18,21 +18,29 @@ struct ExpressVPNProvider: VPNProvider {
         ("wireguard", "WireGuard", "Lean and fast, but an obvious fingerprint on the wire."),
     ]
 
+    private static let bundleIDs = [
+        "com.express.vpn",
+        "com.expressvpn.ExpressVPN",
+    ]
+
     // MARK: - Locating the client
 
+    static func appURL() -> URL? {
+        VPNClientLocator.findApp(bundleIDs: bundleIDs, appNames: ["ExpressVPN"])
+    }
+
     static func cliPath() -> String? {
-        if let found = ProcessRunner.which("expressvpnctl") { return found }
-        for path in ["/usr/local/bin/expressvpnctl", "/opt/homebrew/bin/expressvpnctl"]
-        where FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        return nil
+        VPNClientLocator.findCLI(
+            in: appURL(),
+            exactNames: ["expressvpnctl", "expressvpn"],
+            fuzzySubstrings: ["expressvpn", "ctl"]
+        )
     }
 
     private func requireCLI() throws -> String {
         guard let path = Self.cliPath() else {
             throw ProcessError.launchFailed(
-                "expressvpnctl not found. Install the ExpressVPN client for macOS."
+                "expressvpnctl not found. Install or reopen the ExpressVPN client for macOS."
             )
         }
         return path
@@ -45,8 +53,12 @@ struct ExpressVPNProvider: VPNProvider {
         if output.timedOut {
             throw ProcessError.timedOut(timeout)
         }
-        let text = (output.stdout + "\n" + output.stderr)
+        let text = CLIOutput.stripANSI(output.stdout + "\n" + output.stderr)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard output.exitCode == 0 else {
+            let first = text.split(separator: "\n").first.map(String.init) ?? ""
+            throw ProcessError.launchFailed(first.isEmpty ? "ExpressVPN could not complete the command." : first)
+        }
         let lowered = text.lowercased()
         if lowered.contains("gui client must be running")
             || lowered.contains("daemon is inactive")
@@ -63,71 +75,154 @@ struct ExpressVPNProvider: VPNProvider {
     // MARK: - Status
 
     func probeStatus() async -> ProviderStatus {
-        guard let path = Self.cliPath() else { return .unavailable }
+        let bundle = Self.appURL()
+        let version = VPNClientLocator.appVersion(at: bundle)
+        guard let path = Self.cliPath() else {
+            if let bundle {
+                return ProviderStatus(
+                    cliPath: nil, installed: true, loggedIn: false,
+                    detail: "ExpressVPN app detected, but expressvpnctl was not found.",
+                    advisory: "Open ExpressVPN once or update to the latest macOS release.",
+                    appVersion: version, appPath: bundle.path
+                )
+            }
+            return .unavailable
+        }
 
         let text: String
         do {
-            text = try await run(["status"], timeout: 25)
+            text = try await run(["status"], timeout: 15)
         } catch {
             return ProviderStatus(
                 cliPath: path, installed: true, loggedIn: false,
                 detail: "Installed, but the background service is not answering.",
-                advisory: Self.daemonAdvisory
+                advisory: Self.daemonAdvisory,
+                appVersion: version, appPath: bundle?.path
             )
         }
 
         let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        let state = lines.first { !$0.isEmpty } ?? "Unknown"
+        let firstLine = lines.first { !$0.isEmpty } ?? "Unknown"
         let fields = CLIOutput.keyValuePairs(text)
-        let location = fields["location"]
 
-        let protocolName = (try? await run(["get", "protocol"], timeout: 15)) ?? ""
+        var location = fields["location"] ?? fields["region"]
+        if location == nil, firstLine.lowercased().hasPrefix("connected to ") {
+            let slug = String(firstLine.dropFirst("connected to ".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !slug.isEmpty { location = slug }
+        }
+
+        let tunnel = TunnelState.parse(firstLine)
+        let stateLabel: String
+        switch tunnel {
+        case .connected: stateLabel = "Connected"
+        case .disconnected: stateLabel = "Disconnected"
+        case .connecting: stateLabel = "Connecting"
+        case .disconnecting: stateLabel = "Disconnecting"
+        case .unknown: stateLabel = firstLine
+        }
+
+        let statusProto = fields["protocol in use"] ?? fields["protocol"]
+        let rawProto: String
+        if let statusProto, !statusProto.isEmpty {
+            rawProto = statusProto
+        } else {
+            rawProto = (try? await run(["get", "protocol"], timeout: 10)) ?? ""
+        }
+
+        let vpnIPRaw = try? await run(["get", "vpnip"], timeout: 8)
+        let vpnIP = CLIOutput.extractIPv4(vpnIPRaw)
 
         return ProviderStatus(
             cliPath: path,
             installed: true,
-            // `status` does not report login, but a daemon that answers is a
-            // daemon with an activated account behind it.
             loggedIn: true,
-            detail: [state, location, protocolName.isEmpty ? nil : protocolName.lowercased()]
+            detail: [stateLabel, location, rawProto.isEmpty ? nil : rawProto.lowercased()]
                 .compactMap { $0 }
                 .joined(separator: " · "),
-            tunnel: TunnelState.parse(state),
-            publicIP: (try? await run(["get", "vpnip"], timeout: 12)) ?? nil,
-            advisory: nil
+            tunnel: tunnel,
+            publicIP: vpnIP,
+            advisory: nil,
+            appVersion: version,
+            appPath: bundle?.path
         )
     }
 
     func tunnelState() async -> TunnelState {
-        guard let text = try? await run(["get", "connectionstate"], timeout: 15) else {
-            return .unknown
+        if let text = try? await run(["get", "connectionstate"], timeout: 12) {
+            return TunnelState.parse(text)
         }
-        return TunnelState.parse(text)
+        if let text = try? await run(["status"], timeout: 12),
+           let first = text.split(separator: "\n").first {
+            return TunnelState.parse(String(first))
+        }
+        return .unknown
     }
 
     func publicIP() async -> String? {
-        guard let text = try? await run(["get", "vpnip"], timeout: 15) else { return nil }
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty || value.lowercased() == "unknown" ? nil : value
+        guard let text = try? await run(["get", "vpnip"], timeout: 12) else { return nil }
+        return CLIOutput.extractIPv4(text)
     }
 
     // MARK: - Protocols
 
     func protocolOptions() async -> [ProtocolOption] {
-        Self.protocols.map {
+        var list = Self.protocols.map {
             ProtocolOption(id: $0.id, title: $0.title, note: $0.note, ports: [])
         }
+        if let help = try? await run(["--help"], timeout: 8) {
+            var captureNext = false
+            for raw in help.split(separator: "\n") {
+                let line = raw.trimmingCharacters(in: .whitespaces).lowercased()
+                if line.hasPrefix("- protocol ") {
+                    captureNext = true
+                    continue
+                }
+                if captureNext {
+                    captureNext = false
+                    if line.hasPrefix("values:") {
+                        let vals = line.dropFirst("values:".count)
+                            .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+                            .map(String.init)
+                            .filter { !$0.isEmpty && $0 != "auto" && $0.allSatisfy({ $0.isLetter || $0.isNumber }) }
+                        for v in vals where !list.contains(where: { $0.id == v }) {
+                            list.append(ProtocolOption(
+                                id: v,
+                                title: v == "amneziawg" ? "AmneziaWG" : v.capitalized,
+                                note: "Protocol reported by your installed ExpressVPN client.",
+                                ports: []
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        return list
     }
 
     // MARK: - Locations
 
     func loadLocations() async -> [VPNLocation] {
-        guard let text = try? await run(["get", "regions"], timeout: 25) else { return [] }
-        return text.split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && $0.lowercased() != "smart" }
-            .map { Self.describe(region: $0) }
-            .sorted { ($0.country, $0.city, $0.node) < ($1.country, $1.city, $1.node) }
+        let rawText: String
+        if let live = try? await run(["get", "regions"], timeout: 20), !live.isEmpty {
+            try? live.write(to: AppPaths.cachedExpressRegions, atomically: true, encoding: .utf8)
+            rawText = live
+        } else if let cached = try? String(contentsOf: AppPaths.cachedExpressRegions, encoding: .utf8), !cached.isEmpty {
+            rawText = cached
+        } else {
+            return []
+        }
+
+        var seen = Set<String>()
+        var out: [VPNLocation] = []
+        for raw in rawText.split(separator: "\n") {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let slug = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? trimmed
+            guard !slug.isEmpty, slug.lowercased() != "smart", seen.insert(slug).inserted else { continue }
+            out.append(Self.describe(region: slug))
+        }
+        return out.sorted { ($0.country, $0.city, $0.node) < ($1.country, $1.city, $1.node) }
     }
 
     /// ExpressVPN names regions as slugs — `germany-frankfurt-1`, `uk-london`,

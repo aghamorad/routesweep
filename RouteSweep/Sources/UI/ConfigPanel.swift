@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ConfigPanel: View {
     @EnvironmentObject var state: AppState
+    @State private var showLiveTunnelWarning = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -12,11 +13,27 @@ struct ConfigPanel: View {
                     protocolsSection
                     optionsSection
                 }
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.top, 38)
+                .padding(.bottom, 14)
             }
 
             Divider().opacity(0.35)
             runBar
+        }
+        .alert("Your VPN is currently connected", isPresented: $showLiveTunnelWarning) {
+            Button("Keep Current VPN (Cancel)", role: .cancel) {}
+            if state.providerKind != .surfshark {
+                Button("Switch to Surfshark Direct Check") {
+                    state.providerKind = .surfshark
+                }
+            }
+            Button("Continue Live Tunnel Sweep", role: .destructive) {
+                state.startSweep()
+            }
+        } message: {
+            let activeName = state.activeConnectedVPN?.kind.displayName ?? "Your VPN"
+            Text("\(activeName) is connected right now. Running a live tunnel sweep on \(state.providerKind.displayName) will temporarily disconnect it. Surfshark Direct Check tests servers without touching your active VPN.")
         }
     }
 
@@ -24,15 +41,15 @@ struct ConfigPanel: View {
 
     private var providerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader("Provider")
-
-            Picker("", selection: $state.providerKind) {
-                ForEach(ProviderKind.allCases) { kind in
-                    Text(kind.displayName).tag(kind)
+            SectionHeader("Detected VPN Clients") {
+                if state.detectedClientsCount > 0 {
+                    Text("\(state.detectedClientsCount) installed")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.color(for: .excellent))
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+
+            DetectedClientsPicker()
 
             statusBadge
         }
@@ -347,7 +364,11 @@ struct ConfigPanel: View {
                 .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.color(for: .failed), prominent: true))
             } else {
                 Button {
-                    state.startSweep()
+                    if state.providerManagesSystemTunnel && state.activeConnectedVPN != nil {
+                        showLiveTunnelWarning = true
+                    } else {
+                        state.startSweep()
+                    }
                 } label: {
                     Label("Run sweep", systemImage: "bolt.fill")
                         .frame(maxWidth: .infinity)

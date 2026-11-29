@@ -94,9 +94,23 @@ final class AppState: ObservableObject {
         }
     }
     @Published private(set) var status: ProviderStatus = .unavailable
+    @Published private(set) var providerStatuses: [ProviderKind: ProviderStatus] = [:]
     @Published private(set) var isRefreshing = false
 
     var providerManagesSystemTunnel: Bool { provider.managesSystemTunnel }
+
+    var activeConnectedVPN: (kind: ProviderKind, status: ProviderStatus)? {
+        for kind in ProviderKind.allCases {
+            if let st = providerStatuses[kind], st.tunnel == .connected {
+                return (kind, st)
+            }
+        }
+        return nil
+    }
+
+    var detectedClientsCount: Int {
+        ProviderKind.allCases.filter { providerStatuses[$0]?.installed == true }.count
+    }
 
     // MARK: Locations
 
@@ -187,12 +201,41 @@ final class AppState: ObservableObject {
         await refreshAll()
     }
 
+    func probeAllProviders() async {
+        let probed: [(ProviderKind, ProviderStatus)] = await withTaskGroup(
+            of: (ProviderKind, ProviderStatus).self
+        ) { group in
+            for p in ProviderRegistry.all {
+                group.addTask {
+                    let st = await p.probeStatus()
+                    return (p.kind, st)
+                }
+            }
+            var pairs: [(ProviderKind, ProviderStatus)] = []
+            for await pair in group {
+                pairs.append(pair)
+            }
+            return pairs
+        }
+        var map = providerStatuses
+        for (k, st) in probed {
+            map[k] = st
+        }
+        providerStatuses = map
+    }
+
     func refreshAll() async {
         isRefreshing = true
         defer { isRefreshing = false }
 
+        await probeAllProviders()
+
         let active = provider
-        status = await active.probeStatus()
+        if let cached = providerStatuses[active.kind] {
+            status = cached
+        } else {
+            status = await active.probeStatus()
+        }
         locations = await active.loadLocations()
         protocols = await active.protocolOptions()
 
@@ -208,6 +251,8 @@ final class AppState: ObservableObject {
             banner = "No server list came back from \(active.displayName)."
         } else if !status.installed {
             banner = status.detail
+        } else {
+            banner = nil
         }
 
         // A simple-mode preset applied before the protocol list arrived would

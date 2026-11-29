@@ -26,14 +26,30 @@ struct SurfsharkProvider: VPNProvider {
          "Tests DNS resolution, ICMP latency/packet loss, and UDP reachability to each Surfshark server."),
     ]
 
+    private static let bundleIDs = [
+        "com.surfshark.vpnclient.macos.direct",
+        "com.surfshark.vpnclient.macos",
+        "com.surfshark.vpnclient",
+    ]
+
     private static let appClustersPath = "/Applications/Surfshark.app/Contents/Resources/clusters.json"
 
     // MARK: - Locating the client
 
+    static func appURL() -> URL? {
+        VPNClientLocator.findApp(bundleIDs: bundleIDs, appNames: ["Surfshark"])
+    }
+
+    static func appClustersURL() -> URL? {
+        VPNClientLocator.findResourceFile(
+            in: appURL(),
+            preferredRelativePaths: ["Contents/Resources/clusters.json"],
+            matchingFileName: "clusters.json"
+        )
+    }
+
     static func cliPath() -> String? {
-        if FileManager.default.fileExists(atPath: "/Applications/Surfshark.app") {
-            return "/Applications/Surfshark.app"
-        }
+        if let app = appURL() { return app.path }
         if let found = ProcessRunner.which("surfshark") { return found }
         return nil
     }
@@ -41,16 +57,18 @@ struct SurfsharkProvider: VPNProvider {
     // MARK: - Status
 
     func probeStatus() async -> ProviderStatus {
-        let appInstalled = Self.cliPath() != nil
+        let bundle = Self.appURL()
+        let version = VPNClientLocator.appVersion(at: bundle)
+        let appInstalled = bundle != nil || Self.cliPath() != nil
         let tunnel = await tunnelState()
 
         let detail: String
         if !appInstalled {
-            detail = "Surfshark.app not in /Applications · Direct server check still available"
+            detail = "App not found · Direct server check still works"
         } else if tunnel == .connected {
-            detail = "Connected · Direct server check (leaves your active VPN untouched)"
+            detail = "Connected · Direct check (keeps active VPN)"
         } else {
-            detail = "Ready · Direct server check (leaves your active VPN untouched)"
+            detail = "Detected · Direct check (keeps active VPN)"
         }
 
         return ProviderStatus(
@@ -60,7 +78,9 @@ struct SurfsharkProvider: VPNProvider {
             detail: detail,
             tunnel: tunnel,
             publicIP: nil,
-            advisory: nil
+            advisory: nil,
+            appVersion: version,
+            appPath: bundle?.path
         )
     }
 
@@ -93,8 +113,7 @@ struct SurfsharkProvider: VPNProvider {
             let locs = Self.parseClusters(at: AppPaths.cachedSurfsharkLocations)
             if !locs.isEmpty { return locs }
         }
-        let appClustersURL = URL(fileURLWithPath: Self.appClustersPath)
-        if FileManager.default.fileExists(atPath: appClustersURL.path) {
+        if let appClustersURL = Self.appClustersURL() {
             let locs = Self.parseClusters(at: appClustersURL)
             if !locs.isEmpty { return locs }
         }
@@ -125,8 +144,7 @@ struct SurfsharkProvider: VPNProvider {
             }
         }
 
-        let appURL = URL(fileURLWithPath: Self.appClustersPath)
-        if FileManager.default.fileExists(atPath: appURL.path),
+        if let appURL = appClustersURL(),
            let data = try? Data(contentsOf: appURL),
            !parseClusters(at: appURL).isEmpty {
             try? data.write(to: AppPaths.cachedSurfsharkLocations, options: .atomic)
@@ -144,10 +162,14 @@ struct SurfsharkProvider: VPNProvider {
 
         var out: [VPNLocation] = []
         for cluster in json {
-            let country = (cluster["country"] as? String)?.trimmingCharacters(in: .whitespaces) ?? "Unknown"
-            let countryCode = (cluster["countryCode"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-            let location = (cluster["location"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-            let connectionName = (cluster["connectionName"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            let country = ((cluster["country"] ?? cluster["countryName"]) as? String)?
+                .trimmingCharacters(in: .whitespaces) ?? "Unknown"
+            let countryCode = ((cluster["countryCode"] ?? cluster["code"]) as? String)?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            let location = ((cluster["location"] ?? cluster["city"]) as? String)?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            let connectionName = ((cluster["connectionName"] ?? cluster["hostname"] ?? cluster["host"] ?? cluster["domain"]) as? String)?
+                .trimmingCharacters(in: .whitespaces) ?? ""
             let region = (cluster["region"] as? String) ?? ""
 
             guard !country.isEmpty, !connectionName.isEmpty else { continue }

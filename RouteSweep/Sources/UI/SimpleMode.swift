@@ -6,6 +6,7 @@ import SwiftUI
 /// driving the same engine the advanced panel drives.
 struct SimplePanel: View {
     @EnvironmentObject var state: AppState
+    @State private var showLiveTunnelWarning = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,46 +15,73 @@ struct SimplePanel: View {
                     intro
                     whereSection
                 }
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.top, 38)
+                .padding(.bottom, 14)
             }
 
             Divider().opacity(0.35)
             runBar
+        }
+        .alert("Your VPN is currently connected", isPresented: $showLiveTunnelWarning) {
+            Button("Keep Current VPN (Cancel)", role: .cancel) {}
+            if state.providerKind != .surfshark {
+                Button("Switch to Surfshark Direct Check") {
+                    state.providerKind = .surfshark
+                }
+            }
+            Button("Continue Live Tunnel Sweep", role: .destructive) {
+                state.startSweep()
+            }
+        } message: {
+            let activeName = state.activeConnectedVPN?.kind.displayName ?? "Your VPN"
+            Text("\(activeName) is connected right now. Sweeping live tunnels on \(state.providerKind.displayName) will temporarily disconnect it. Surfshark Direct Check tests servers without touching your active VPN.")
         }
     }
 
     // MARK: Intro
 
     private var intro: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("", selection: $state.providerKind) {
-                ForEach(ProviderKind.allCases) { kind in
-                    Text(kind.displayName).tag(kind)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                BrandMark(size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("RouteSweep")
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                    if state.detectedClientsCount > 0 {
+                        Text("\(state.detectedClientsCount) VPN clients detected")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Theme.color(for: .excellent))
+                    }
                 }
+                Spacer()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .disabled(state.engine.isRunning)
 
-            Text(
-                state.providerManagesSystemTunnel
-                    ? "Tries each server and protocol one by one and keeps the best."
-                    : "Probes Surfshark clusters directly without disconnecting your active VPN."
-            )
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            DetectedClientsPicker()
+
+            if let active = state.activeConnectedVPN {
+                if !state.providerManagesSystemTunnel {
+                    Label("\(active.kind.displayName) stays connected during direct checks.", systemImage: "checkmark.shield.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.color(for: .excellent))
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Label("\(active.kind.displayName) is active — live tunnel sweeps ask before switching.", systemImage: "exclamationmark.shield.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.color(for: .usable))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text(
+                    state.providerManagesSystemTunnel
+                        ? "Tries each server and protocol one by one and keeps the best."
+                        : "Probes Surfshark clusters directly without disconnecting your active VPN."
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(Theme.accent.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.28), lineWidth: 0.6)
-        )
     }
 
     // MARK: Step 1 — where
@@ -212,7 +240,11 @@ struct SimplePanel: View {
                 .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.color(for: .failed), prominent: true))
             } else {
                 Button {
-                    state.startSweep()
+                    if state.providerManagesSystemTunnel && state.activeConnectedVPN != nil {
+                        showLiveTunnelWarning = true
+                    } else {
+                        state.startSweep()
+                    }
                 } label: {
                     Label("Find my best route", systemImage: "bolt.fill")
                         .frame(maxWidth: .infinity)

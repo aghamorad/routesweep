@@ -27,23 +27,30 @@ struct WindscribeProvider: VPNProvider {
         "wstunnel": "Wraps the tunnel in a WebSocket on 443. Reads as plain web traffic.",
     ]
 
+    private static let bundleIDs = [
+        "com.windscribe.client",
+        "com.windscribe.gui.macos",
+        "com.aaa.windscribe.gui",
+    ]
+
     // MARK: - Locating the client
 
+    static func appURL() -> URL? {
+        VPNClientLocator.findApp(bundleIDs: bundleIDs, appNames: ["Windscribe"])
+    }
+
     static func cliPath() -> String? {
-        let candidates = [
-            "/Applications/Windscribe.app/Contents/MacOS/windscribe-cli",
-            "/Applications/Windscribe.app/Contents/Resources/windscribe-cli",
-        ]
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        return ProcessRunner.which("windscribe-cli")
+        VPNClientLocator.findCLI(
+            in: appURL(),
+            exactNames: ["windscribe-cli"],
+            fuzzySubstrings: ["windscribe", "cli"]
+        )
     }
 
     private func requireCLI() throws -> String {
         guard let path = Self.cliPath() else {
             throw ProcessError.launchFailed(
-                "windscribe-cli not found. Install the Windscribe client for macOS."
+                "windscribe-cli not found. Install or reopen the Windscribe client for macOS."
             )
         }
         return path
@@ -60,64 +67,120 @@ struct WindscribeProvider: VPNProvider {
     // MARK: - Status
 
     func probeStatus() async -> ProviderStatus {
-        guard let path = Self.cliPath() else { return .unavailable }
+        let bundle = Self.appURL()
+        let version = VPNClientLocator.appVersion(at: bundle)
+        guard let path = Self.cliPath() else {
+            if let bundle {
+                return ProviderStatus(
+                    cliPath: nil, installed: true, loggedIn: false,
+                    detail: "Windscribe app detected, but windscribe-cli was not found inside it.",
+                    advisory: "Open Windscribe once or reinstall if a recent update moved windscribe-cli.",
+                    appVersion: version, appPath: bundle.path
+                )
+            }
+            return .unavailable
+        }
 
         let text: String
         do {
-            text = try await run(["status"], timeout: 20)
+            text = try await run(["status"], timeout: 15)
         } catch {
             return ProviderStatus(
                 cliPath: path, installed: true, loggedIn: false,
-                detail: "Client installed, but the app is not responding.",
-                advisory: "Open the Windscribe app and sign in, then refresh."
+                detail: "Installed, but the Windscribe app is not responding.",
+                advisory: "Open the Windscribe app and sign in, then press Refresh.",
+                appVersion: version, appPath: bundle?.path
             )
         }
 
         let fields = CLIOutput.keyValuePairs(text)
-        let login = fields["login state"] ?? "Unknown"
-        let connect = fields["connect state"] ?? "Unknown"
-        let internet = fields["internet connectivity"] ?? ""
-        let ip = fields["public ip"]
+        let login = fields["login"] ?? fields["login state"] ?? fields["account"] ?? fields["auth"] ?? ""
+        let connect = fields["connection"] ?? fields["connect state"] ?? fields["status"] ?? fields["state"] ?? "Disconnected"
+        let internet = fields["internet"] ?? fields["internet connectivity"] ?? fields["network"] ?? ""
+        let rawIP = fields["ip"] ?? fields["public ip"] ?? fields["vpn ip"] ?? fields["external ip"]
+        let ip = CLIOutput.extractIPv4(rawIP)
+
+        let loweredLogin = login.lowercased()
+        let loweredText = text.lowercased()
+        let isLoggingIn = loweredLogin.contains("logging in")
+        let isLoggedIn = !isLoggingIn && (
+            loweredLogin.contains("logged in")
+            || loweredLogin.contains("signed in")
+            || loweredLogin == "true"
+            || (loweredText.contains("logged in") && !loweredText.contains("not logged in"))
+        )
+
+        var detailParts: [String] = [isLoggingIn ? "Signing in" : connect]
+        if !internet.isEmpty && internet.lowercased() != "available" {
+            detailParts.append("Internet: \(internet)")
+        }
+
+        let advisory: String? = isLoggedIn
+            ? nil
+            : (isLoggingIn
+               ? "Windscribe is still signing in. Finish signing in inside the Windscribe app, then refresh."
+               : "Sign in inside the Windscribe app to sweep live Windscribe tunnels.")
 
         return ProviderStatus(
             cliPath: path,
             installed: true,
-            loggedIn: login.lowercased().contains("logged in"),
-            detail: [connect, internet.isEmpty ? nil : internet]
-                .compactMap { $0 }
-                .joined(separator: " · "),
+            loggedIn: isLoggedIn,
+            detail: detailParts.joined(separator: " · "),
             tunnel: TunnelState.parse(connect),
-            publicIP: ip
+            publicIP: ip,
+            advisory: advisory,
+            appVersion: version,
+            appPath: bundle?.path
         )
     }
 
     func tunnelState() async -> TunnelState {
         guard let text = try? await run(["status"], timeout: 15) else { return .unknown }
         let fields = CLIOutput.keyValuePairs(text)
-        return TunnelState.parse(fields["connect state"] ?? "")
+        let connect = fields["connection"] ?? fields["connect state"] ?? fields["status"] ?? fields["state"] ?? ""
+        return TunnelState.parse(connect)
     }
 
     func publicIP() async -> String? {
         guard let text = try? await run(["status"], timeout: 15) else { return nil }
-        return CLIOutput.keyValuePairs(text)["public ip"]
+        let fields = CLIOutput.keyValuePairs(text)
+        let rawIP = fields["ip"] ?? fields["public ip"] ?? fields["vpn ip"] ?? fields["external ip"]
+        return CLIOutput.extractIPv4(rawIP)
     }
 
     // MARK: - Protocols
 
     func protocolOptions() async -> [ProtocolOption] {
         let available = Self.cliPath() != nil
-        var options: [ProtocolOption] = []
+        var order = Self.protocolOrder
+        if available, let help = try? await run(["ports", "--help"], timeout: 8) {
+            for raw in help.split(separator: "\n") {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.lowercased().hasPrefix("protocol ") {
+                    let rest = line.dropFirst("protocol".count)
+                    let tokens = rest
+                        .lowercased()
+                        .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+                        .map(String.init)
+                        .filter { !$0.isEmpty && $0.allSatisfy({ $0.isLetter || $0.isNumber }) }
+                    for token in tokens where !order.contains(token) {
+                        order.append(token)
+                    }
+                }
+            }
+        }
 
-        for proto in Self.protocolOrder {
+        var options: [ProtocolOption] = []
+        for proto in order {
             var ports = Self.fallbackPorts[proto] ?? []
-            if available, let text = try? await run(["ports", proto], timeout: 15) {
+            if available, let text = try? await run(["ports", proto], timeout: 10) {
                 let live = CLIOutput.parseIntList(text)
                 if !live.isEmpty { ports = live }
             }
             options.append(ProtocolOption(
                 id: proto,
                 title: Self.prettyName(proto),
-                note: Self.protocolNotes[proto] ?? "",
+                note: Self.protocolNotes[proto] ?? "Protocol reported by your installed Windscribe client.",
                 ports: ports
             ))
         }
@@ -132,21 +195,76 @@ struct WindscribeProvider: VPNProvider {
         case "tcp": return "TCP"
         case "stealth": return "Stealth"
         case "wstunnel": return "WStunnel"
+        case "amneziawg": return "AmneziaWG"
         default: return proto.capitalized
         }
     }
 
     // MARK: - Locations
 
-    /// Windscribe's own `locations` command returns an empty payload, so the
-    /// list comes from the bundled file — the same dataset the public status
-    /// endpoint serves — with a user refresh layered over it.
     func loadLocations() async -> [VPNLocation] {
-        let file = FileManager.default.fileExists(atPath: AppPaths.cachedLocations.path)
-            ? AppPaths.cachedLocations
-            : AppPaths.bundledLocations
-        guard let file else { return [] }
-        return Self.parseLocations(at: file)
+        if FileManager.default.fileExists(atPath: AppPaths.cachedLocations.path) {
+            let locs = Self.parseLocations(at: AppPaths.cachedLocations)
+            if !locs.isEmpty { return locs }
+        }
+        if let file = AppPaths.bundledLocations {
+            let locs = Self.parseLocations(at: file)
+            if !locs.isEmpty { return locs }
+        }
+        if let cliLocs = await Self.loadLocationsFromCLI(), !cliLocs.isEmpty {
+            return cliLocs
+        }
+        return []
+    }
+
+    static func loadLocationsFromCLI() async -> [VPNLocation]? {
+        guard let cli = cliPath(),
+              let output = try? await ProcessRunner.run(cli, ["locations"], timeout: 12),
+              !output.timedOut else {
+            return nil
+        }
+        let cleaned = CLIOutput.stripLogLines(output.stdout)
+        var out: [VPNLocation] = []
+        for raw in cleaned.split(separator: "\n") {
+            var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let low = line.lowercased()
+            if low.hasPrefix("best location") || low.hasPrefix("error") || low.hasPrefix("usage") {
+                continue
+            }
+            if let paren = line.range(of: #"\s*\([^)]*\)\s*$"#, options: .regularExpression) {
+                line = String(line[..<paren.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+            let parts = line.components(separatedBy: " - ")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            guard parts.count >= 2 else { continue }
+
+            let rawCountry = parts[0]
+            let country: String
+            let code: String
+            if rawCountry.hasPrefix("US ") || rawCountry == "US" {
+                country = "United States"; code = "US"
+            } else if rawCountry.hasPrefix("Canada") {
+                country = "Canada"; code = "CA"
+            } else if rawCountry == "UK" || rawCountry == "United Kingdom" {
+                country = "United Kingdom"; code = "GB"
+            } else {
+                country = rawCountry; code = ""
+            }
+            let city = parts[1]
+            let node = parts.count >= 3 ? parts.dropFirst(2).joined(separator: " - ") : ""
+            out.append(VPNLocation(
+                id: "cli|\(country)|\(city)|\(node)",
+                city: city,
+                node: node,
+                country: country,
+                countryCode: code,
+                continent: "",
+                isPremium: false
+            ))
+        }
+        return out.isEmpty ? nil : out.sorted { ($0.country, $0.city, $0.node) < ($1.country, $1.city, $1.node) }
     }
 
     static func parseLocations(at url: URL) -> [VPNLocation] {
@@ -229,9 +347,11 @@ struct WindscribeProvider: VPNProvider {
 
     func beginConnect(_ target: RouteTarget) async throws {
         let route = target.port.map { "\(target.proto):\($0)" } ?? target.proto
-        // -n returns as soon as the request is accepted, so the engine owns
-        // the deadline and can time the transition itself.
-        let text = try await run(["connect", "-n", target.identifier, route], timeout: 25)
+        var text = try await run(["connect", "-n", target.identifier, route], timeout: 25)
+        let lowered = text.lowercased()
+        if lowered.contains("unknown flag") || lowered.contains("unrecognized") || lowered.contains("usage:") {
+            text = try await run(["connect", target.identifier, route], timeout: 25)
+        }
         if let failure = Self.failureMessage(in: text) {
             throw ProcessError.launchFailed(failure)
         }

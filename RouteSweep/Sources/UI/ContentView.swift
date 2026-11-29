@@ -7,104 +7,81 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ZStack {
-            RouteVibrancyBackground(material: .underWindowBackground)
-                .ignoresSafeArea()
-            Theme.windowGround(colorScheme)
-                .ignoresSafeArea()
-
-            VStack(spacing: 10) {
-                heroBand
-
-                HStack(spacing: 12) {
-                    Group {
-                        if state.uiMode == .simple {
-                            SimplePanel()
-                        } else {
-                            ConfigPanel()
-                        }
+        RouteGlassGroup(spacing: 14) {
+            HStack(spacing: 14) {
+                Group {
+                    if state.uiMode == .simple {
+                        SimplePanel()
+                    } else {
+                        ConfigPanel()
                     }
-                    .frame(width: Theme.panelWidth)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous))
-                    .routeGlassChrome(
-                        in: RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
-                    )
-                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.07), radius: 14, y: 6)
-
-                    VStack(spacing: 0) {
-                        if let banner = state.banner {
-                            bannerBar(banner)
-                            Divider().opacity(0.45)
-                        }
-                        if let error = state.engine.errorMessage {
-                            bannerBar(error, tint: Theme.color(for: .failed))
-                            Divider().opacity(0.45)
-                        }
-                        if state.uiMode == .simple {
-                            SimpleResults()
-                        } else {
-                            ResultsPanel()
-                        }
-                    }
-                    .frame(minWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
-                            .fill(Theme.stageSurface(colorScheme))
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.08), lineWidth: 0.75)
-                    )
                 }
+                .frame(width: Theme.panelWidth)
+                .background {
+                    RouteVibrancyBackground(material: .sidebar)
+                    Theme.windowGround(colorScheme)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous))
+                .routeGlassChrome(
+                    in: RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
+                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.35), lineWidth: 0.75)
+                )
 
-                statusBar
+                VStack(spacing: 0) {
+                    integratedHeader
+                    Divider().opacity(0.35)
+
+                    if let banner = state.banner {
+                        bannerBar(banner)
+                        Divider().opacity(0.35)
+                    }
+                    if let error = state.engine.errorMessage {
+                        bannerBar(error, tint: Theme.color(for: .failed))
+                        Divider().opacity(0.35)
+                    }
+                    if state.uiMode == .simple {
+                        SimpleResults()
+                    } else {
+                        ResultsPanel()
+                    }
+
+                    Divider().opacity(0.35)
+                    statusBar
+                }
+                .frame(minWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    RouteVibrancyBackground(material: .underWindowBackground)
+                    Theme.stageSurface(colorScheme)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous))
+                .routeGlassChrome(
+                    in: RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
+                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.35), lineWidth: 0.75)
+                )
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
         }
-        .frame(minWidth: 1000, minHeight: 740)
+        .padding(8)
+        .background(Color.clear)
+        .frame(minWidth: 1020, minHeight: 740)
         .task { await state.loadIfNeeded() }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    Task { await state.refreshAll() }
-                } label: {
-                    Label("Refresh status", systemImage: "arrow.clockwise")
-                }
-                .disabled(state.isRefreshing || state.engine.isRunning)
-                .help("Re-read the client's status and server list")
-
-                Button {
-                    exportCSV()
-                } label: {
-                    Label("Export CSV", systemImage: "square.and.arrow.down")
-                }
-                .disabled(state.engine.results.isEmpty)
-
-                Button {
-                    state.engine.clearResults()
-                } label: {
-                    Label("Clear results", systemImage: "trash")
-                }
-                .disabled(state.engine.results.isEmpty || state.engine.isRunning)
-            }
-        }
     }
 
-    // MARK: - Floating Liquid Glass Header
+    // MARK: - Integrated Liquid Glass Header
 
-    private var heroBand: some View {
-        HStack(spacing: 12) {
-            BrandMark(size: 32)
-
+    private var integratedHeader: some View {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("RouteSweep")
-                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                Text(state.providerKind.displayName)
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                 Text(state.providerManagesSystemTunnel
-                     ? "Find the VPN route that actually works from here"
-                     : "Direct Surfshark server check · leaves your active VPN untouched")
+                     ? "Find the VPN route that actually carries traffic"
+                     : "Direct Surfshark cluster check · leaves your active VPN untouched")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -123,13 +100,59 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 176)
+            .frame(width: 164)
             .help("Simple picks the settings for you and explains the result. "
                   + "Advanced exposes every control.")
+
+            Button {
+                Task { await state.refreshAll() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(Color.primary.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(state.isRefreshing || state.engine.isRunning)
+            .help("Re-read detected VPN clients and server lists")
+
+            Button {
+                exportCSV()
+            } label: {
+                Image(systemName: "square.and.arrow.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(Color.primary.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(state.engine.results.isEmpty)
+            .help("Export results as CSV")
+
+            Button {
+                state.engine.clearResults()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(Color.primary.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(state.engine.results.isEmpty || state.engine.isRunning)
+            .help("Clear results")
+
+            Button {
+                NSApp.keyWindow?.toggleFullScreen(nil)
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(Color.primary.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Full Screen")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .routeGlassChrome(in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+        .padding(.vertical, 12)
     }
 
     private var runningChip: some View {
@@ -210,9 +233,8 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .routeGlassChrome(in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private var statusSummary: String {
