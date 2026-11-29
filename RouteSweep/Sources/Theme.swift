@@ -275,9 +275,9 @@ struct DetectedClientsPicker: View {
                 }()
                 let subtitle: String = {
                     guard let st else { return "Checking…" }
-                    if !st.installed { return "Not found" }
+                    if !st.installed { return "Missing" }
                     if kind == .surfshark { return "Direct" }
-                    if st.tunnel == .connected { return "Connected" }
+                    if st.tunnel == .connected { return "Active" }
                     if st.loggedIn { return "Ready" }
                     if st.detail.lowercased().contains("signing in") { return "Signing in" }
                     return "Sign in"
@@ -302,7 +302,7 @@ struct DetectedClientsPicker: View {
                                 .foregroundStyle(isSelected ? Theme.accent : .secondary)
                                 .lineLimit(1)
                             if let ver = st?.appVersion, !ver.isEmpty {
-                                Text("v\(ver)")
+                                Text(ver)
                                     .font(.system(size: 9, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)

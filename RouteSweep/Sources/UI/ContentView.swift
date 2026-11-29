@@ -66,7 +66,10 @@ struct ContentView: View {
                 )
             }
         }
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .ignoresSafeArea(.all, edges: .top)
         .background(Color.clear)
         .frame(minWidth: 1020, minHeight: 740)
         .task { await state.loadIfNeeded() }
@@ -80,8 +83,8 @@ struct ContentView: View {
                 Text(state.providerKind.displayName)
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                 Text(state.providerManagesSystemTunnel
-                     ? "Find the VPN route that actually carries traffic"
-                     : "Direct Surfshark cluster check · leaves your active VPN untouched")
+                     ? "Find the VPN route that carries real traffic"
+                     : "Direct cluster check · active VPN untouched")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
