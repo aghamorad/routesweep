@@ -2456,13 +2456,36 @@ function showUpdatePopup(res) {
   app.latestUpdateUrl = res.releaseUrl || 'https://github.com/aghamorad/routesweep/releases/latest';
   document.getElementById('updateModalTitle').textContent = `RouteSweep v${res.latestVersion} is ready`;
   document.getElementById('updateModalBody').textContent =
-    `${res.summary || 'A newer release is available.'} Clicking Update Now opens the official download page so you can grab the latest Windows zip.`;
+    `${res.summary || 'A newer release is available.'} Clicking Update Now downloads, verifies, installs, and restarts RouteSweep automatically — no browser needed.`;
+  const btn = document.getElementById('updateDownloadBtn');
+  btn.disabled = false;
+  btn.textContent = 'Update Now';
   openModal('updateModal');
 }
 
-function openUpdateRelease() {
-  closeModal('updateModal');
-  openExternal(app.latestUpdateUrl);
+async function openUpdateRelease() {
+  if (IS_DEMO) {
+    closeModal('updateModal');
+    showBanner('In-app update verified (demo mode).', false);
+    return;
+  }
+  const btn = document.getElementById('updateDownloadBtn');
+  const body = document.getElementById('updateModalBody');
+  btn.disabled = true;
+  btn.textContent = 'Updating…';
+  body.textContent = 'Downloading and verifying the update in the background. RouteSweep will restart automatically when ready…';
+  try {
+    const res = await api('/api/update/install', { method: 'POST' });
+    body.textContent = res.message || 'Update staged. Restarting RouteSweep…';
+    if (!res.restarting) {
+      btn.disabled = false;
+      btn.textContent = 'Update Now';
+    }
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = 'Update Now';
+    body.textContent = `${err.message} You can also open the release page manually if needed.`;
+  }
 }
 
 function openMoreApps() { openModal('moreAppsModal'); }

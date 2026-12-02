@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <RouteSweepCommit Condition="'$(RouteSweepCommit)' == ''">dev</RouteSweepCommit>
   </PropertyGroup>
   <ItemGroup>

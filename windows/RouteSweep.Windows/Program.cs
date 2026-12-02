@@ -358,6 +358,24 @@ internal static class Program
             case "/api/update":
                 return JsonResp(200, await UpdateChecker.CheckAsync().ConfigureAwait(false));
 
+            case "/api/update/install":
+            {
+                var installRes = await UpdateChecker.DownloadAndStageWindowsUpdateAsync(
+                    Environment.ProcessPath,
+                    Environment.ProcessId).ConfigureAwait(false);
+                if (installRes.Restarting)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(350).ConfigureAwait(false);
+                        Engine.Stop();
+                        if (_tray is not null) _tray.Visible = false;
+                        Application.Exit();
+                    });
+                }
+                return JsonResp(installRes.Ok ? 200 : 500, installRes);
+            }
+
             case "/api/open-url":
             {
                 using var doc = JsonDocument.Parse(req.Body);

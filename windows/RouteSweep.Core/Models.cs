@@ -5,7 +5,7 @@ namespace RouteSweep.Core;
 
 public static class BuildInfo
 {
-    public const string CurrentVersion = "0.4.0";
+    public const string CurrentVersion = "0.4.1";
     public const string RepoOwner = "aghamorad";
     public const string RepoName = "routesweep";
     public const string RepoUrl = "https://github.com/aghamorad/routesweep";
@@ -262,7 +262,10 @@ public sealed record UpdateCheckResult(
     string LatestVersion,
     string ReleaseUrl,
     string Summary,
-    string? LatestCommit = null);
+    string? LatestCommit = null,
+    string? AssetName = null,
+    string? DownloadUrl = null,
+    string? ChecksumsUrl = null);
 
 public static class RouteTargetBuilder
 {

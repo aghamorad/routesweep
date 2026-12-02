@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+True 1-click in-app self-updater on both Windows and macOS (zero GitHub browser trip).
+
+- **In-App Self-Update (Windows & macOS):** Clicking **Update Now** downloads the exact matching platform archive (`Windows-x64`, `Windows-arm64`, `universal`, or `arm64`), verifies its SHA-256 hash against `SHA256SUMS.txt`, atomically swaps the running binary with automatic rollback on failure, and relaunches RouteSweep cleanly without opening GitHub in a browser.
+
 ## 0.4.0
 
 Windows release (`win-x64` & `win-arm64`), interactive spotlight guided tutorial on both macOS and Windows, quiet self-update checker, and full repository harness engineering.

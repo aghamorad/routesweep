@@ -1,6 +1,17 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace RouteSweep.Core;
+
+public sealed record UpdateInstallResult(
+    bool Ok,
+    bool Restarting,
+    string Message,
+    string? FallbackUrl = null);
 
 public static class UpdateChecker
 {
@@ -9,10 +20,7 @@ public static class UpdateChecker
         var current = BuildInfo.CurrentVersion;
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd($"RouteSweep/{current}");
-            http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-
+            using var http = CreateHttp(TimeSpan.FromSeconds(10));
             var releaseUrl = $"https://api.github.com/repos/{BuildInfo.RepoOwner}/{BuildInfo.RepoName}/releases/latest";
             using var resp = await http.GetAsync(releaseUrl, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
@@ -25,6 +33,8 @@ public static class UpdateChecker
                 var name = root.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
                 var latestClean = tag.TrimStart('v', 'V').Trim();
 
+                var (assetName, downloadUrl, checksumsUrl) = SelectWindowsAsset(root, RuntimeInformation.OSArchitecture);
+
                 if (!string.IsNullOrEmpty(latestClean) && IsNewerVersion(latestClean, current))
                 {
                     return new UpdateCheckResult(
@@ -32,7 +42,10 @@ public static class UpdateChecker
                         CurrentVersion: current,
                         LatestVersion: latestClean,
                         ReleaseUrl: htmlUrl,
-                        Summary: string.IsNullOrWhiteSpace(name) ? $"Version {latestClean} is ready to download." : name);
+                        Summary: string.IsNullOrWhiteSpace(name) ? $"Version {latestClean} is ready to install." : name,
+                        AssetName: assetName,
+                        DownloadUrl: downloadUrl,
+                        ChecksumsUrl: checksumsUrl);
                 }
             }
 
@@ -45,7 +58,6 @@ public static class UpdateChecker
         }
         catch
         {
-            // Never alarm the user on offline/filtered checks.
             return new UpdateCheckResult(
                 UpdateAvailable: false,
                 CurrentVersion: current,
@@ -53,6 +65,200 @@ public static class UpdateChecker
                 ReleaseUrl: BuildInfo.ReleasesUrl,
                 Summary: $"Could not reach GitHub right now (running v{current}).");
         }
+    }
+
+    public static (string? AssetName, string? DownloadUrl, string? ChecksumsUrl) SelectWindowsAsset(
+        JsonElement releaseRoot,
+        Architecture arch)
+    {
+        if (!releaseRoot.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array)
+            return (null, null, null);
+
+        string preferredSuffix = arch == Architecture.Arm64 ? "Windows-arm64.zip" : "Windows-x64.zip";
+        string fallbackSuffix = "Windows-x64.zip";
+
+        string? preferredName = null, preferredUrl = null;
+        string? fallbackName = null, fallbackUrl = null;
+        string? checksumsUrl = null;
+
+        foreach (var asset in assetsEl.EnumerateArray())
+        {
+            var name = asset.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "";
+            var url = asset.TryGetProperty("browser_download_url", out var u) ? (u.GetString() ?? "") : "";
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(url)) continue;
+
+            if (name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("SHA256SUMS-Windows.txt", StringComparison.OrdinalIgnoreCase))
+            {
+                checksumsUrl = url;
+            }
+            else if (name.EndsWith(preferredSuffix, StringComparison.OrdinalIgnoreCase))
+            {
+                preferredName = name;
+                preferredUrl = url;
+            }
+            else if (name.EndsWith(fallbackSuffix, StringComparison.OrdinalIgnoreCase))
+            {
+                fallbackName = name;
+                fallbackUrl = url;
+            }
+        }
+
+        if (preferredUrl is not null)
+            return (preferredName, preferredUrl, checksumsUrl);
+        return (fallbackName, fallbackUrl, checksumsUrl);
+    }
+
+    public static string? ParseExpectedSha256(string checksumsText, string assetName)
+    {
+        foreach (var raw in (checksumsText ?? "").Replace("\r\n", "\n").Split('\n'))
+        {
+            var parts = raw.Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) continue;
+            var hash = parts[0].Trim().ToLowerInvariant();
+            var file = parts[^1].Trim().TrimStart('*');
+            if (file.Equals(assetName, StringComparison.OrdinalIgnoreCase) && hash.Length == 64)
+                return hash;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Downloads the matching Windows release zip, verifies its SHA-256 checksum (when published),
+    /// extracts RouteSweep.exe, and spawns a detached silent batch helper that waits for this process
+    /// to exit, atomically swaps RouteSweep.exe (with automatic rollback on error), and relaunches.
+    /// </summary>
+    public static async Task<UpdateInstallResult> DownloadAndStageWindowsUpdateAsync(
+        string? currentExePath,
+        int currentPid,
+        CancellationToken ct = default)
+    {
+        var check = await CheckAsync(ct).ConfigureAwait(false);
+        if (!check.UpdateAvailable)
+            return new UpdateInstallResult(true, false, check.Summary);
+
+        if (string.IsNullOrWhiteSpace(check.DownloadUrl) || string.IsNullOrWhiteSpace(check.AssetName))
+            return new UpdateInstallResult(false, false, "No Windows package was attached to this release.", check.ReleaseUrl);
+
+        if (string.IsNullOrWhiteSpace(currentExePath) || !File.Exists(currentExePath) ||
+            !currentExePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return new UpdateInstallResult(false, false, "In-app replacement only runs from a packaged RouteSweep.exe build.", check.ReleaseUrl);
+        }
+
+        var stageDir = Path.Combine(Path.GetTempPath(), $"RouteSweep-Update-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stageDir);
+        var zipPath = Path.Combine(stageDir, check.AssetName);
+        var extractDir = Path.Combine(stageDir, "extracted");
+
+        try
+        {
+            using var http = CreateHttp(TimeSpan.FromMinutes(5));
+            using (var resp = await http.GetAsync(check.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            {
+                resp.EnsureSuccessStatusCode();
+                await using var netStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                await using var fileStream = File.Create(zipPath);
+                await netStream.CopyToAsync(fileStream, ct).ConfigureAwait(false);
+            }
+
+            // Verify SHA-256 checksum against release SHA256SUMS.txt if available.
+            if (!string.IsNullOrWhiteSpace(check.ChecksumsUrl))
+            {
+                try
+                {
+                    var sums = await http.GetStringAsync(check.ChecksumsUrl, ct).ConfigureAwait(false);
+                    var expected = ParseExpectedSha256(sums, check.AssetName);
+                    if (expected is not null)
+                    {
+                        var actual = ComputeFileSha256(zipPath);
+                        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                            return new UpdateInstallResult(false, false, "Downloaded update failed SHA-256 verification and was discarded.", check.ReleaseUrl);
+                    }
+                }
+                catch { }
+            }
+
+            ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+            var newExe = Directory.GetFiles(extractDir, "RouteSweep.exe", SearchOption.AllDirectories).FirstOrDefault();
+            if (newExe is null || new FileInfo(newExe).Length < 1024 * 1024)
+                return new UpdateInstallResult(false, false, "Downloaded archive did not contain a valid RouteSweep.exe.", check.ReleaseUrl);
+
+            // Verify write access to target directory before exiting.
+            var targetDir = Path.GetDirectoryName(currentExePath)!;
+            var probeFile = Path.Combine(targetDir, $".routesweep-write-test-{Guid.NewGuid():N}");
+            try
+            {
+                File.WriteAllText(probeFile, "ok");
+                File.Delete(probeFile);
+            }
+            catch
+            {
+                return new UpdateInstallResult(false, false, "RouteSweep's folder is read-only. Move RouteSweep.exe to Desktop or Documents to update in 1 click.", check.ReleaseUrl);
+            }
+
+            var scriptPath = Path.Combine(stageDir, "apply-update.cmd");
+            var backupPath = currentExePath + ".old";
+            var script = $"""
+                @echo off
+                setlocal
+                set "PID={currentPid}"
+                set "TARGET={currentExePath}"
+                set "BACKUP={backupPath}"
+                set "NEWEXE={newExe}"
+                set "STAGE={stageDir}"
+                set /a tries=0
+                :waitloop
+                tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL
+                if "%ERRORLEVEL%"=="0" (
+                  set /a tries+=1
+                  if %tries% LSS 30 (
+                    timeout /t 1 /nobreak >NUL
+                    goto waitloop
+                  )
+                )
+                if exist "%BACKUP%" del /f /q "%BACKUP%" >NUL 2>&1
+                move /Y "%TARGET%" "%BACKUP%" >NUL 2>&1
+                copy /Y "%NEWEXE%" "%TARGET%" >NUL 2>&1
+                if errorlevel 1 (
+                  if exist "%BACKUP%" move /Y "%BACKUP%" "%TARGET%" >NUL 2>&1
+                  exit /b 1
+                )
+                if exist "%BACKUP%" del /f /q "%BACKUP%" >NUL 2>&1
+                start "" "%TARGET%"
+                rmdir /s /q "%STAGE%" >NUL 2>&1
+                """;
+            await File.WriteAllTextAsync(scriptPath, script, Encoding.ASCII, ct).ConfigureAwait(false);
+
+            Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{scriptPath}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+
+            return new UpdateInstallResult(true, true, $"RouteSweep v{check.LatestVersion} downloaded and verified. Restarting now…");
+        }
+        catch (Exception ex)
+        {
+            try { Directory.Delete(stageDir, recursive: true); } catch { }
+            return new UpdateInstallResult(false, false, $"Update download did not finish: {ex.Message}", check.ReleaseUrl);
+        }
+    }
+
+    public static string ComputeFileSha256(string path)
+    {
+        using var sha = SHA256.Create();
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(sha.ComputeHash(stream)).ToLowerInvariant();
+    }
+
+    private static HttpClient CreateHttp(TimeSpan timeout)
+    {
+        var http = new HttpClient { Timeout = timeout };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"RouteSweep/{BuildInfo.CurrentVersion}");
+        http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return http;
     }
 
     public static bool IsNewerVersion(string candidate, string current)

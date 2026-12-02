@@ -28,6 +28,8 @@ internal static class Program
         Run("RFC 4180 CSV export escaping", TestCsvExport);
         Run("Markdown SweepLog formatting & pipe escaping", TestSweepLogFormatting);
         Run("Semver update comparison", TestSemverComparison);
+        Run("In-app updater selects right Windows arch asset & checksums", TestUpdateAssetSelection);
+        Run("In-app updater parses SHA256SUMS.txt cleanly", TestSha256SumsParsing);
         await RunAsync("Surfshark direct provider never manages system tunnel", TestSurfsharkSafetyInvariant);
         await RunAsync("SweepEngine instant stop & cancellation safety", TestSweepEngineCancellation);
 
@@ -275,6 +277,32 @@ internal static class Program
         Assert(UpdateChecker.IsNewerVersion("1.0.0", "0.9.9"), "Major bump");
         Assert(!UpdateChecker.IsNewerVersion("0.4.0", "0.4.0"), "Same version");
         Assert(!UpdateChecker.IsNewerVersion("0.3.9", "0.4.0"), "Older version");
+    }
+
+    private static void TestUpdateAssetSelection()
+    {
+        const string json = """
+            {
+              "assets": [
+                {"name":"RouteSweep-0.5.0-Windows-x64.zip","browser_download_url":"https://example.com/x64.zip"},
+                {"name":"RouteSweep-0.5.0-Windows-arm64.zip","browser_download_url":"https://example.com/arm64.zip"},
+                {"name":"SHA256SUMS.txt","browser_download_url":"https://example.com/SHA256SUMS.txt"}
+              ]
+            }
+            """;
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var x64 = UpdateChecker.SelectWindowsAsset(doc.RootElement, System.Runtime.InteropServices.Architecture.X64);
+        Assert(x64.AssetName == "RouteSweep-0.5.0-Windows-x64.zip" && x64.ChecksumsUrl == "https://example.com/SHA256SUMS.txt", "x64 asset match");
+        var arm = UpdateChecker.SelectWindowsAsset(doc.RootElement, System.Runtime.InteropServices.Architecture.Arm64);
+        Assert(arm.AssetName == "RouteSweep-0.5.0-Windows-arm64.zip", "arm64 asset match");
+    }
+
+    private static void TestSha256SumsParsing()
+    {
+        const string sums = "c520e0e15da612a0bd6fff6c7eb202c45fdcdd218e67566773941c09e3714275  RouteSweep-0.4.1-Windows-x64.zip\n";
+        var hash = UpdateChecker.ParseExpectedSha256(sums, "RouteSweep-0.4.1-Windows-x64.zip");
+        Assert(hash == "c520e0e15da612a0bd6fff6c7eb202c45fdcdd218e67566773941c09e3714275", "Parsed exact 64-char sha256");
+        Assert(UpdateChecker.ParseExpectedSha256(sums, "missing.zip") is null, "Missing asset returns null");
     }
 
     private static async Task TestSurfsharkSafetyInvariant()

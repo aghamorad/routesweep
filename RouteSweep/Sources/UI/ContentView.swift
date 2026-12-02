@@ -84,10 +84,17 @@ struct ContentView: View {
         .alert("A new update is ready", isPresented: $showUpdateAlert, presenting: pendingUpdate) { info in
             Button("Later", role: .cancel) {}
             Button("Update Now") {
-                NSWorkspace.shared.open(info.releaseURL)
+                state.banner = "Downloading and verifying RouteSweep v\(info.latestVersion)… RouteSweep will relaunch automatically."
+                Task {
+                    do {
+                        try await UpdateChecker.downloadAndInstall(info)
+                    } catch {
+                        state.banner = "Automatic update failed: \(error.localizedDescription)"
+                    }
+                }
             }
         } message: { info in
-            Text("RouteSweep v\(info.latestVersion) is available (\(info.summary)). Clicking Update Now opens the official download page.")
+            Text("RouteSweep v\(info.latestVersion) is ready (\(info.summary)). Clicking Update Now downloads, verifies, installs, and restarts RouteSweep automatically.")
         }
         .task {
             await state.loadIfNeeded()
