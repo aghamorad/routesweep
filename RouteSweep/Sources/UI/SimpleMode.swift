@@ -58,6 +58,7 @@ struct SimplePanel: View {
             }
 
             DetectedClientsPicker()
+                .tourTarget(.clients)
 
             if let active = state.activeConnectedVPN {
                 if !state.providerManagesSystemTunnel {
@@ -114,6 +115,7 @@ struct SimplePanel: View {
 
             countryList
         }
+        .tourTarget(.countries)
     }
 
     private var countryList: some View {
@@ -205,6 +207,7 @@ struct SimplePanel: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .tourTarget(.depth)
     }
 
     // MARK: Step 3 — run
@@ -251,6 +254,7 @@ struct SimplePanel: View {
                 }
                 .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.accent, prominent: true))
                 .disabled(state.targets.isEmpty || !state.status.isDrivable)
+                .tourTarget(.run)
             }
 
             Hint(idleHint, icon: idleHintIcon)

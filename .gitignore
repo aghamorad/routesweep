@@ -25,3 +25,9 @@ xcuserdata/
 
 # Packaging output. Regenerate with script/package_release.sh.
 Distribution/
+dist/
+
+# .NET / Windows build artifacts
+windows/**/bin/
+windows/**/obj/
+*.user

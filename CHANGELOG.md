@@ -1,24 +1,35 @@
 # Changelog
 
+## 0.4.0
+
+Windows release (`win-x64` & `win-arm64`), interactive spotlight guided tutorial on both macOS and Windows, quiet self-update checker, and full repository harness engineering.
+
+- **RouteSweep for Windows (`windows/`):** Self-contained single-file `RouteSweep.exe` for Windows 10 and Windows 11 (`win-x64` and `win-arm64`) with zero external runtimes, pure loopback `TcpListener` server (zero `http.sys` ACL or Admin UAC prompts), locale-independent native .NET ICMP `Ping` (works on every Windows language), isolated Edge/Chrome/Brave App Mode window with default-browser fallback, single-instance wake-up, System Tray menu with custom RouteSweep `.ico`, Dark/Light toggle, `Ctrl+`/`Ctrl-` text zoom, and full support for Surfshark (Direct Check), Windscribe, and ExpressVPN.
+- **Interactive Spotlight & Curved-Arrow Guided Tutorial (macOS & Windows):** First-launch 5-step visual walkthrough highlighting each live control with a glowing jewel-teal spotlight cutout, a curved dashed arrow, and a Liquid Glass speech-bubble Guide Bot callout — replayable anytime via the **Guide** pill in the header.
+- **Quiet Self-Updater & More Apps by Morad:** Background GitHub release check on launch with a plain-English "Update Available" pop-up (`Update Now` / `Later`), plus a subtle "More Apps" drawer/popover.
+- **Harness Engineering & Permanent Regression Tests:** Added `AGENTS.md`, `docs/failures/001–004`, portable `script/check_harness.py` drift checker, 18 automated `RouteSweep.Core.Tests` regression tests, and GitHub Actions `windows-latest` CI & release asset automation.
+
+## 0.3.0
+
+Update-resilient multi-VPN discovery, active-VPN protection guard, and Hovering Two-Sheet Liquid Glass shell on macOS.
+
+- Added `VPNClientLocator` (LaunchServices + bundle traversal + app version readout) and fixed Windscribe `2.25.8` CLI schema rename (`Login:` / `Connection:` / `IP:`).
+- Hardened ExpressVPN `14.3.1+` status parsing and Surfshark `clusters.json` discovery.
+- Added concurrent 3-client live detection strip and Active-VPN protection confirmation dialog.
+- Upgraded macOS shell to Hovering Two-Sheet Liquid Glass (`28pt` separated sheets, zero grey titlebar strip, preserved native Full Screen).
+
+## 0.2.0
+
+Non-hanging Surfshark direct cluster probing, instant subprocess cancellation, and Liquid Glass UI overhaul on macOS.
+
+- Added `SurfsharkProvider` (`managesSystemTunnel = false`, IPv4 DNS + non-blocking POSIX TCP `1443`/`443` + ICMP ping) so Surfshark sweeps never disconnect or disturb an active VPN.
+- Hardened `ProcessRunner` with thread-safe `ProcessBox` cancellation and bounded pipe draining.
+
 ## 0.1.0
 
-First build. Sweeps Windscribe and ExpressVPN routes and ranks them.
+First build. Sweeps Windscribe and ExpressVPN routes and ranks them on macOS.
 
-- Sweeps server × protocol × port for Windscribe, server × protocol for
-  ExpressVPN. Ports are hidden for providers that do not offer them rather than
-  shown and ignored.
-- Measures connect time, ping, jitter, packet loss, and — the one that catches
-  the rest — whether a real HTTP request through the tunnel actually returns
-  data. Records the exit IP and country the far end saw.
-- Verdicts from the measurements: Excellent, Good, Usable, Poor, Failed. A
-  failed fetch is a failure no matter how good the latency looked.
-- Sortable results table, a detail bar naming the exact route to hand the
-  client, and CSV export to `~/Library/Application Support/RouteSweep`.
-- Windscribe server list ships in the bundle, because `windscribe-cli
-  locations` returns an empty payload on macOS.
-- ExpressVPN background mode is surfaced as an advisory and never switched on
-  automatically, since it changes daemon behaviour persistently.
-
-### Not yet
-
-- Surfshark, which publishes no macOS CLI.
+- Sweeps server × protocol × port for Windscribe, server × protocol for ExpressVPN.
+- Measures connect time, ping, jitter, packet loss, and a real TLS HTTP fetch through the tunnel.
+- Verdicts: Excellent, Good, Usable, Poor, Failed. A failed fetch is always a failure.
+- Sortable results table, detail bar, CSV export, and Markdown log support.

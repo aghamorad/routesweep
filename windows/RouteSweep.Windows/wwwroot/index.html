@@ -1,0 +1,2743 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RouteSweep — Find the VPN route that survives</title>
+<link rel="icon" href="/favicon.ico" />
+<style>
+  :root {
+    --font-scale: 1;
+    --accent: #1FB8A3;
+    --accent-deep: #2975DB;
+    --accent-soft: rgba(31, 184, 163, 0.16);
+    --accent-border: rgba(31, 184, 163, 0.55);
+
+    --v-excellent: #2ECC7B;
+    --v-good: #3DA8F0;
+    --v-usable: #F2B838;
+    --v-poor: #F28533;
+    --v-failed: #E64D57;
+
+    --canvas-bg: #0D1017;
+    --canvas-glow-a: rgba(31, 184, 163, 0.13);
+    --canvas-glow-b: rgba(41, 117, 219, 0.12);
+    --sheet-left: rgba(21, 24, 32, 0.84);
+    --sheet-right: rgba(26, 30, 40, 0.80);
+    --sheet-border: rgba(255, 255, 255, 0.13);
+    --sheet-shadow: 0 22px 54px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+    --surface: rgba(255, 255, 255, 0.05);
+    --surface-hover: rgba(255, 255, 255, 0.09);
+    --surface-strong: rgba(255, 255, 255, 0.08);
+    --hairline: rgba(255, 255, 255, 0.10);
+    --ink: #F2F5FA;
+    --ink-muted: #9BA5B7;
+    --ink-subtle: #6F7A8E;
+    --input-bg: rgba(12, 15, 22, 0.65);
+    --bubble-bg: rgba(22, 27, 38, 0.96);
+  }
+
+  html[data-theme="light"] {
+    --accent: #119E8B;
+    --accent-deep: #2266C7;
+    --accent-soft: rgba(17, 158, 139, 0.13);
+    --accent-border: rgba(17, 158, 139, 0.48);
+
+    --v-excellent: #159A57;
+    --v-good: #1F7FD1;
+    --v-usable: #C4880D;
+    --v-poor: #D06417;
+    --v-failed: #CC333F;
+
+    --canvas-bg: #E5EBF3;
+    --canvas-glow-a: rgba(17, 158, 139, 0.14);
+    --canvas-glow-b: rgba(34, 102, 199, 0.11);
+    --sheet-left: rgba(248, 250, 253, 0.86);
+    --sheet-right: rgba(255, 255, 255, 0.84);
+    --sheet-border: rgba(20, 32, 52, 0.12);
+    --sheet-shadow: 0 18px 46px rgba(18, 30, 50, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+    --surface: rgba(18, 28, 45, 0.045);
+    --surface-hover: rgba(18, 28, 45, 0.085);
+    --surface-strong: rgba(18, 28, 45, 0.07);
+    --hairline: rgba(18, 28, 45, 0.10);
+    --ink: #141A24;
+    --ink-muted: #505D72;
+    --ink-subtle: #788498;
+    --input-bg: rgba(255, 255, 255, 0.88);
+    --bubble-bg: rgba(255, 255, 255, 0.97);
+  }
+
+  * { box-sizing: border-box; }
+  ::selection { background: var(--accent-soft); color: var(--ink); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  html {
+    font-size: calc(14px * var(--font-scale));
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    margin: 0;
+    height: 100dvh;
+    overflow: hidden;
+    background:
+      radial-gradient(640px 440px at 14% 12%, var(--canvas-glow-a), transparent 72%),
+      radial-gradient(680px 520px at 88% 86%, var(--canvas-glow-b), transparent 70%),
+      var(--canvas-bg);
+    color: var(--ink);
+    font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    line-height: 1.42;
+    caret-color: var(--accent);
+  }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--hairline); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--ink-subtle); }
+
+  /* Two separated Hovering Liquid Glass Sheets */
+  .shell {
+    display: flex;
+    gap: 14px;
+    padding: 12px;
+    height: 100dvh;
+    width: 100%;
+  }
+
+  .sheet {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: 26px;
+    border: 1px solid var(--sheet-border);
+    box-shadow: var(--sheet-shadow);
+    backdrop-filter: blur(22px) saturate(135%);
+    overflow: hidden;
+  }
+
+  .sheet-left {
+    width: 374px;
+    flex: 0 0 374px;
+    background: var(--sheet-left);
+  }
+
+  .sheet-right {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: var(--sheet-right);
+  }
+
+  .left-scroll {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 18px 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .left-footer {
+    flex: 0 0 auto;
+    border-top: 1px solid var(--hairline);
+    padding: 14px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* Brand & Header */
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    box-shadow: 0 4px 14px rgba(31, 184, 163, 0.30);
+  }
+
+  .brand-title {
+    font-size: 1.12rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+  }
+
+  .brand-sub {
+    font-size: 0.78rem;
+    color: var(--v-excellent);
+    font-weight: 600;
+  }
+
+  /* Detected Clients Strip */
+  .clients-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 7px;
+  }
+
+  .client-btn {
+    appearance: none;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    padding: 9px 9px;
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 52px;
+    min-width: 0;
+    touch-action: manipulation;
+    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, border-color 140ms ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .client-btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent-border); }
+  }
+  .client-btn:active:not(:disabled) { transform: scale(0.98); }
+  .client-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+  }
+  .client-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .client-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .client-meta {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.72rem;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .client-btn.active .client-state { color: var(--accent); font-weight: 600; }
+  .mono { font-variant-numeric: tabular-nums; font-family: "Cascadia Code", Consolas, ui-monospace, monospace; }
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  .shield-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 0.80rem;
+    color: var(--ink-muted);
+    line-height: 1.38;
+  }
+  .shield-line.ok { color: var(--v-excellent); }
+  .shield-line.warn { color: var(--v-usable); }
+  .shield-line svg { flex-shrink: 0; margin-top: 2px; }
+
+  /* Step Badges */
+  .step-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .step-num {
+    width: 21px;
+    height: 21px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+    color: #fff;
+    font-size: 0.76rem;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .step-title {
+    font-size: 0.92rem;
+    font-weight: 650;
+    color: var(--ink);
+  }
+
+  .step-count {
+    margin-left: auto;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hint-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 0.79rem;
+    color: var(--ink-muted);
+    line-height: 1.38;
+  }
+  .hint-line svg { flex-shrink: 0; margin-top: 2px; color: var(--accent); }
+
+  /* Capsule Buttons & Segmented Controls */
+  .pill-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .pill-btn {
+    appearance: none;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 999px;
+    padding: 6px 12px;
+    min-height: 34px;
+    font-size: 0.80rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    touch-action: manipulation;
+    transition: transform 130ms cubic-bezier(0.16, 1, 0.3, 1), background-color 130ms ease, border-color 130ms ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pill-btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent-border); }
+  }
+  .pill-btn:active:not(:disabled) { transform: scale(0.97); }
+  .pill-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+
+  .pill-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  .pill-btn.tour-pill {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .seg {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .seg button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink-muted);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 7px 12px;
+    min-height: 34px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .seg button.active {
+    background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+    color: #fff;
+    box-shadow: 0 3px 10px rgba(31, 184, 163, 0.25);
+  }
+
+  .primary-btn {
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+    min-height: 46px;
+    padding: 11px 18px;
+    width: 100%;
+    background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+    color: #fff;
+    font-size: 0.94rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    box-shadow: 0 8px 22px rgba(31, 184, 163, 0.26);
+    touch-action: manipulation;
+    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms ease;
+  }
+
+  .primary-btn.danger {
+    background: linear-gradient(135deg, #E64D57, #B82E38);
+    box-shadow: 0 8px 22px rgba(230, 77, 87, 0.28);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .primary-btn:hover:not(:disabled) { opacity: 0.94; transform: translateY(-1px); }
+  }
+  .primary-btn:active:not(:disabled) { transform: scale(0.985); }
+  .primary-btn:disabled { opacity: 0.42; cursor: not-allowed; box-shadow: none; }
+
+  /* Country Chips Box */
+  .country-box {
+    max-height: 152px;
+    overflow-y: auto;
+    padding: 8px;
+    border-radius: 16px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-content: flex-start;
+  }
+
+  .country-chip {
+    appearance: none;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 999px;
+    padding: 5px 10px;
+    min-height: 32px;
+    font-size: 0.79rem;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .country-chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 650;
+  }
+
+  .cc-badge {
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 1px 5px;
+    border-radius: 6px;
+    background: var(--surface-strong);
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .country-chip.active .cc-badge {
+    background: rgba(31, 184, 163, 0.22);
+    color: var(--accent);
+  }
+
+  /* Search & Inputs */
+  .search-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    min-height: 38px;
+    border-radius: 999px;
+    background: var(--input-bg);
+    border: 1px solid var(--hairline);
+  }
+
+  .search-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+
+  .search-wrap input {
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: 0.85rem;
+    width: 100%;
+  }
+
+  .search-wrap input:focus-visible {
+    outline-color: transparent;
+  }
+
+  .text-input {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 11px;
+    border-radius: 10px;
+    background: var(--input-bg);
+    border: 1px solid var(--hairline);
+    color: var(--ink);
+    font-size: 0.84rem;
+  }
+
+  /* Advanced server list & protocol list */
+  .server-list {
+    max-height: 200px;
+    overflow-y: auto;
+    border-radius: 16px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .server-row {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    border-radius: 11px;
+    padding: 7px 9px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    cursor: pointer;
+    width: 100%;
+  }
+  .server-row.active { background: var(--accent-soft); }
+  .server-row-main { flex: 1; min-width: 0; }
+  .server-row-city { font-size: 0.84rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .server-row-sub { font-size: 0.72rem; color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .proto-item {
+    border-radius: 14px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .proto-item.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+  }
+  .proto-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-weight: 650;
+    font-size: 0.85rem;
+  }
+  .proto-note { font-size: 0.74rem; color: var(--ink-muted); }
+
+  /* Integrated Right Sheet Header */
+  .stage-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 13px 18px;
+    border-bottom: 1px solid var(--hairline);
+    flex-shrink: 0;
+  }
+
+  .stage-title-wrap { min-width: 0; flex: 1; }
+  .stage-title { font-size: 1.04rem; font-weight: 700; letter-spacing: -0.015em; line-height: 1.2; }
+  .stage-sub { font-size: 0.79rem; color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+
+  .icon-btn {
+    appearance: none;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--ink);
+    width: 36px;
+    height: 36px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background-color 130ms ease, border-color 130ms ease, transform 120ms ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .icon-btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent-border); }
+  }
+  .icon-btn:active:not(:disabled) { transform: scale(0.95); }
+  .icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .zoom-group {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .zoom-group button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: 0.76rem;
+    font-weight: 700;
+    padding: 0 9px;
+    height: 34px;
+    cursor: pointer;
+  }
+  .zoom-group button:hover { background: var(--surface-hover); }
+
+  /* Banner */
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 18px;
+    background: var(--accent-soft);
+    border-bottom: 1px solid var(--hairline);
+    font-size: 0.83rem;
+    flex-shrink: 0;
+  }
+  .banner.error { background: rgba(230, 77, 87, 0.16); color: var(--ink); }
+  .banner-close {
+    margin-left: auto;
+    border: 0;
+    background: transparent;
+    color: var(--ink-muted);
+    cursor: pointer;
+    font-size: 1rem;
+    padding: 2px 6px;
+  }
+
+  /* Main Results Stage */
+  .stage-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 24px 26px;
+  }
+
+  .stage-narrow {
+    max-width: 720px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .explain-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    border-top: 1px solid var(--hairline);
+    padding-top: 18px;
+  }
+
+  .explain-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .explain-num {
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 0.78rem;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .explain-title { font-weight: 700; font-size: 0.94rem; margin-bottom: 3px; }
+  .explain-text { font-size: 0.86rem; color: var(--ink-muted); max-width: 64ch; }
+
+  /* Winner Panel */
+  .winner-panel {
+    border-radius: 20px;
+    padding: 20px 22px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .winner-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .winner-cc {
+    width: 46px;
+    height: 46px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+    color: #fff;
+    font-size: 1.05rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .winner-city { font-size: 1.48rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+  .winner-sub { font-size: 0.88rem; color: var(--ink-muted); margin-top: 2px; }
+
+  .verdict-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .stats-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .stat-cell {
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+  }
+  .stat-label { font-size: 0.72rem; font-weight: 600; color: var(--ink-muted); }
+  .stat-val { font-size: 1.15rem; font-weight: 750; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  .instructions-box {
+    border-top: 1px solid var(--hairline);
+    padding-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  /* Results List (Simple) */
+  .ranked-list {
+    border-radius: 18px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    overflow: hidden;
+  }
+
+  .ranked-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .ranked-item:last-child { border-bottom: 0; }
+  .ranked-info { flex: 1; min-width: 0; }
+  .ranked-name { font-size: 0.88rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ranked-fail { font-size: 0.75rem; color: var(--ink-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Progress State */
+  .progress-stage {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    text-align: center;
+    padding: 28px;
+  }
+
+  .progress-bar-track {
+    width: 100%;
+    max-width: 340px;
+    height: 9px;
+    border-radius: 999px;
+    background: var(--surface-strong);
+    overflow: hidden;
+  }
+
+  .progress-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-deep));
+    transition: width 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .spinner {
+    width: 30px;
+    height: 30px;
+    border-radius: 999px;
+    border: 3px solid var(--hairline);
+    border-top-color: var(--accent);
+    animation: spin 0.85s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Advanced Table */
+  .adv-summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+
+  .data-table-wrap {
+    border-radius: 16px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    overflow: auto;
+  }
+
+  table.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+  }
+
+  table.data-table th {
+    text-align: left;
+    padding: 10px 12px;
+    font-weight: 650;
+    color: var(--ink-muted);
+    border-bottom: 1px solid var(--hairline);
+    white-space: nowrap;
+  }
+
+  table.data-table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--hairline);
+    vertical-align: middle;
+  }
+  table.data-table tr:last-child td { border-bottom: 0; }
+  table.data-table tbody tr { cursor: pointer; }
+  table.data-table tbody tr:hover { background: var(--surface-hover); }
+  table.data-table tbody tr.selected { background: var(--accent-soft); }
+
+  /* Status Bar */
+  .status-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 18px;
+    border-top: 1px solid var(--hairline);
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  .status-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .link-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink-muted);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 2px 4px;
+    text-underline-offset: 3px;
+  }
+  .link-btn:hover { color: var(--accent); text-decoration: underline; }
+
+  /* Modals (Active VPN Warning, Update Available, More Apps) */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(6, 9, 14, 0.62);
+    backdrop-filter: blur(8px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 900;
+  }
+  .modal-backdrop.open { display: flex; }
+
+  .modal-box {
+    width: 100%;
+    max-width: 480px;
+    border-radius: 24px;
+    background: var(--bubble-bg);
+    border: 1px solid var(--sheet-border);
+    box-shadow: 0 28px 64px rgba(0, 0, 0, 0.45);
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .modal-title { font-size: 1.15rem; font-weight: 750; letter-spacing: -0.015em; }
+  .modal-body { font-size: 0.90rem; color: var(--ink-muted); line-height: 1.5; }
+  .modal-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
+
+  .app-link-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 13px;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+  }
+
+  /* Interactive Spotlight & Curved-Arrow Speech-Bubble Tutorial */
+  .tour-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: none;
+    pointer-events: auto;
+  }
+  .tour-layer.open { display: block; }
+
+  .tour-svg {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    pointer-events: none;
+  }
+
+  .tour-ring {
+    position: fixed;
+    border-radius: 18px;
+    border: 2.5px solid var(--accent);
+    box-shadow: 0 0 0 6px rgba(31, 184, 163, 0.22), 0 0 28px rgba(31, 184, 163, 0.40);
+    pointer-events: none;
+    transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease;
+  }
+
+  .tour-bubble {
+    position: fixed;
+    width: 348px;
+    max-width: calc(100vw - 28px);
+    border-radius: 22px;
+    background: var(--bubble-bg);
+    border: 1.5px solid var(--accent-border);
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    z-index: 1210;
+    transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease;
+  }
+
+  .tour-bot-head {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .tour-bot-avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 13px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    box-shadow: 0 6px 18px rgba(31, 184, 163, 0.35);
+  }
+
+  .tour-step-tag {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tour-title {
+    font-size: 1.02rem;
+    font-weight: 750;
+    color: var(--ink);
+    line-height: 1.25;
+  }
+
+  .tour-text {
+    font-size: 0.87rem;
+    color: var(--ink-muted);
+    line-height: 1.48;
+  }
+
+  .tour-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  .tour-dots {
+    display: flex;
+    gap: 5px;
+    margin-right: auto;
+  }
+
+  .tour-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--hairline);
+  }
+  .tour-dot.active {
+    width: 18px;
+    background: var(--accent);
+  }
+
+  table.data-table td.tabular,
+  table.data-table td.mono {
+    white-space: nowrap;
+  }
+
+  /* Responsive Narrow / Small Screen Support */
+  @media (max-width: 880px) {
+    body { overflow-y: auto; overflow-x: hidden; height: auto; }
+    .shell { flex-direction: column; height: auto; min-height: 100dvh; max-width: 100%; overflow-x: hidden; }
+    .sheet-left { width: 100%; flex: 0 0 auto; }
+    .sheet-right { min-height: 520px; width: 100%; }
+    .clients-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .stage-header { flex-wrap: wrap; gap: 10px; }
+    .stage-title-wrap { flex: 1 1 100%; }
+    .header-actions { flex-wrap: wrap; width: 100%; }
+    .status-bar { flex-wrap: wrap; }
+    .status-right { margin-left: 0; width: 100%; flex-wrap: wrap; }
+    .adv-summary { grid-template-columns: repeat(2, 1fr); }
+    .stats-row { grid-template-columns: 1fr; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- LEFT HOVERING LIQUID GLASS SHEET -->
+  <aside class="sheet sheet-left">
+    <div class="left-scroll">
+      <!-- Brand + Detected VPN Clients -->
+      <div class="brand-row">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/>
+            <path d="M7.5 6h5a4 4 0 0 1 0 8h-1a4 4 0 0 0 0 8h5"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">RouteSweep</div>
+          <div class="brand-sub" id="detectedSummary">Checking Windows VPN apps…</div>
+        </div>
+      </div>
+
+      <div id="tour-clients" class="clients-strip" role="radiogroup" aria-label="VPN provider">
+        <button class="client-btn active" data-provider="surfshark" onclick="selectProvider('surfshark')">
+          <div class="client-top"><span class="dot" id="dot-surfshark" style="background:var(--v-excellent)"></span><span>Surfshark</span></div>
+          <div class="client-meta"><span class="client-state" id="st-surfshark">Direct</span><span class="mono" id="ver-surfshark"></span></div>
+        </button>
+        <button class="client-btn" data-provider="windscribe" onclick="selectProvider('windscribe')">
+          <div class="client-top"><span class="dot" id="dot-windscribe" style="background:var(--ink-subtle)"></span><span>Windscribe</span></div>
+          <div class="client-meta"><span class="client-state" id="st-windscribe">Checking</span><span class="mono" id="ver-windscribe"></span></div>
+        </button>
+        <button class="client-btn" data-provider="expressvpn" onclick="selectProvider('expressvpn')">
+          <div class="client-top"><span class="dot" id="dot-expressvpn" style="background:var(--ink-subtle)"></span><span>ExpressVPN</span></div>
+          <div class="client-meta"><span class="client-state" id="st-expressvpn">Checking</span><span class="mono" id="ver-expressvpn"></span></div>
+        </button>
+      </div>
+
+      <div id="shieldStatus" class="shield-line ok">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>
+        </svg>
+        <span id="shieldText">Surfshark direct check probes servers without touching your active VPN.</span>
+      </div>
+
+      <!-- SIMPLE MODE CONTROLS -->
+      <div id="simpleControls" style="display:flex;flex-direction:column;gap:14px">
+        <div id="tour-countries" style="display:flex;flex-direction:column;gap:9px">
+          <div class="step-head">
+            <span class="step-num">1</span>
+            <span class="step-title">Where should your traffic come out?</span>
+            <span class="step-count" id="simplePickedCount">0 picked</span>
+          </div>
+          <div class="hint-line">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <span>Two or three countries is plenty — every country you add makes the test longer.</span>
+          </div>
+          <div class="pill-row">
+            <button class="pill-btn" onclick="pickPresetCountries('nearby')">Nearby</button>
+            <button class="pill-btn" onclick="pickPresetCountries('popular')">Popular</button>
+            <button class="pill-btn" onclick="clearSimpleCountries()">Clear</button>
+          </div>
+          <div id="simplePickedSummary" style="font-size:0.79rem;color:var(--ink-muted)"></div>
+          <div id="simpleCountryBox" class="country-box" aria-label="Countries"></div>
+        </div>
+      </div>
+
+      <!-- ADVANCED MODE CONTROLS -->
+      <div id="advancedControls" style="display:none;flex-direction:column;gap:14px">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div class="step-head">
+            <span class="step-title">Servers</span>
+            <span class="step-count" id="advServerCount">0 of 0</span>
+          </div>
+          <div class="seg" role="tablist">
+            <button id="gran-city" class="active" onclick="setGranularity('city')">One per city</button>
+            <button id="gran-dc" onclick="setGranularity('datacenter')">Every datacenter</button>
+          </div>
+          <div class="search-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--ink-muted);flex-shrink:0"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="advSearch" type="search" placeholder="Search city, country, or node…" oninput="renderAdvancedServers()" />
+          </div>
+          <div class="pill-row">
+            <button class="pill-btn" onclick="selectAllVisibleServers()">All visible</button>
+            <button class="pill-btn" onclick="clearAdvServers()">Clear</button>
+            <button class="pill-btn" onclick="refreshProviderLocations()">Refresh list</button>
+          </div>
+          <div id="advServerList" class="server-list"></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div class="step-head">
+            <span class="step-title">Protocols &amp; Ports</span>
+            <span class="step-count" id="advPortCount"></span>
+          </div>
+          <div id="advProtocolList" style="display:flex;flex-direction:column;gap:7px"></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div class="step-title">Sweep Options</div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;cursor:pointer">
+            <input type="checkbox" id="optFetchProbe" checked onchange="syncAdvOptions()" />
+            <span>Load a test page after ping (proves real traffic flows)</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;cursor:pointer">
+            <input type="checkbox" id="optRandomize" onchange="syncAdvOptions()" />
+            <span>Randomize order</span>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <label style="font-size:0.78rem;color:var(--ink-muted)">Timeout (sec)
+              <input class="text-input tabular" id="optTimeout" type="number" min="5" max="120" value="45" onchange="syncAdvOptions()" />
+            </label>
+            <label style="font-size:0.78rem;color:var(--ink-muted)">Ping count
+              <input class="text-input tabular" id="optPingCount" type="number" min="1" max="20" value="4" onchange="syncAdvOptions()" />
+            </label>
+          </div>
+          <label style="font-size:0.78rem;color:var(--ink-muted)">Ping host
+            <input class="text-input mono" id="optProbeHost" type="text" value="1.1.1.1" onchange="syncAdvOptions()" />
+          </label>
+          <label style="font-size:0.78rem;color:var(--ink-muted)">Fetch URL
+            <input class="text-input mono" id="optProbeUrl" type="text" value="https://www.cloudflare.com/cdn-cgi/trace" onchange="syncAdvOptions()" />
+          </label>
+          <button class="pill-btn" id="btnBaseline" onclick="measureBaseline()" style="align-self:flex-start">Measure with no tunnel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- LEFT STICKY RUN FOOTER -->
+    <div class="left-footer">
+      <div id="tour-depth" style="display:flex;flex-direction:column;gap:7px">
+        <div class="step-head">
+          <span class="step-num">2</span>
+          <span class="step-title">How hard should it look?</span>
+        </div>
+        <div class="seg" role="tablist" aria-label="Sweep depth">
+          <button id="depth-quick" class="active" onclick="setSimpleDepth('quick')">Quick</button>
+          <button id="depth-thorough" onclick="setSimpleDepth('thorough')">Thorough</button>
+          <button id="depth-careful" onclick="setSimpleDepth('careful')">Careful</button>
+        </div>
+        <div id="depthBlurb" style="font-size:0.77rem;color:var(--ink-muted)"></div>
+      </div>
+
+      <div id="tour-run" style="display:flex;flex-direction:column;gap:8px">
+        <div class="step-head" id="step3Head">
+          <span class="step-num">3</span>
+          <span class="step-title">Run it</span>
+          <span class="step-count" id="routeEstimate"></span>
+        </div>
+
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.80rem;color:var(--ink-muted);cursor:pointer">
+          <input type="checkbox" id="optKeepLog" onchange="toggleKeepLog()" />
+          <span>Save results to my log file</span>
+          <button type="button" class="link-btn" onclick="openLogFolder()" style="margin-left:auto">Open folder</button>
+        </label>
+
+        <button id="runActionBtn" class="primary-btn" onclick="handleRunOrStop()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+          <span id="runActionLabel">Find my best route</span>
+        </button>
+
+        <div id="idleHint" class="hint-line">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+          <span id="idleHintText">Ready to check Surfshark servers directly.</span>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- RIGHT HOVERING LIQUID GLASS RESULTS SHEET -->
+  <main class="sheet sheet-right">
+    <header class="stage-header">
+      <div class="stage-title-wrap">
+        <div class="stage-title" id="headerProviderTitle">Surfshark</div>
+        <div class="stage-sub" id="headerProviderSub">Direct cluster check · active VPN untouched</div>
+      </div>
+
+      <div class="header-actions">
+        <div id="runningChip" class="pill-btn active" style="display:none;pointer-events:none">
+          <span class="tabular" id="runningChipText">0/0</span>
+        </div>
+
+        <button class="pill-btn tour-pill" onclick="startTour(0)" title="Interactive guided walkthrough">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+          <span>Guide</span>
+        </button>
+
+        <div id="tour-mode" class="seg" role="tablist" aria-label="Interface mode">
+          <button id="mode-simple" class="active" onclick="setUiMode('simple')">Simple</button>
+          <button id="mode-advanced" onclick="setUiMode('advanced')">Advanced</button>
+        </div>
+
+        <div class="zoom-group" title="Adjust text size (Ctrl+ / Ctrl-)">
+          <button onclick="adjustZoom(-0.08)" aria-label="Decrease text size">A-</button>
+          <button onclick="resetZoom()" aria-label="Reset text size">A</button>
+          <button onclick="adjustZoom(0.08)" aria-label="Increase text size">A+</button>
+        </div>
+
+        <button class="icon-btn" onclick="toggleTheme()" title="Switch Dark / Light theme" aria-label="Switch theme">
+          <svg id="themeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="btnRefresh" onclick="refreshAll()" title="Re-detect VPN clients and server lists" aria-label="Refresh">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="btnExport" onclick="exportCsv()" disabled title="Export results as CSV" aria-label="Export CSV">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="btnClear" onclick="clearResults()" disabled title="Clear results" aria-label="Clear results">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="topBanner" class="banner" style="display:none">
+      <span id="topBannerText"></span>
+      <button class="banner-close" onclick="hideBanner()" aria-label="Dismiss">&times;</button>
+    </div>
+
+    <div id="tour-results" class="stage-body"></div>
+
+    <footer class="status-bar">
+      <span class="dot" id="footerDot" style="background:var(--accent)"></span>
+      <strong id="footerProvider">Surfshark</strong>
+      <span id="footerSummary">direct check · active VPN untouched</span>
+      <span id="footerActivity"></span>
+      <div class="status-right">
+        <button class="link-btn" onclick="checkUpdatesManual()">Check updates</button>
+        <button class="link-btn" onclick="openMoreApps()">More Apps</button>
+        <span>Made by Morad · <span class="tabular" id="appVersionLabel">v0.4.0</span></span>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<!-- ACTIVE VPN WARNING MODAL -->
+<div id="vpnGuardModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="vpnGuardTitle">
+  <div class="modal-box">
+    <div class="modal-title" id="vpnGuardTitle">Your VPN is currently connected</div>
+    <div class="modal-body" id="vpnGuardBody"></div>
+    <div class="modal-actions">
+      <button class="pill-btn" onclick="closeModal('vpnGuardModal')">Keep Current VPN (Cancel)</button>
+      <button class="pill-btn tour-pill" onclick="switchToSurfsharkFromGuard()">Switch to Surfshark Direct Check</button>
+      <button class="pill-btn" style="background:rgba(230,77,87,0.18);border-color:rgba(230,77,87,0.5);color:var(--v-failed)" onclick="confirmLiveTunnelSweep()">Continue Live Tunnel Sweep</button>
+    </div>
+  </div>
+</div>
+
+<!-- UPDATE AVAILABLE POP-UP MODAL -->
+<div id="updateModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle">
+  <div class="modal-box">
+    <div class="modal-title" id="updateModalTitle">A new update is ready</div>
+    <div class="modal-body" id="updateModalBody"></div>
+    <div class="modal-actions">
+      <button class="pill-btn" onclick="closeModal('updateModal')">Later</button>
+      <button class="pill-btn tour-pill" id="updateDownloadBtn" onclick="openUpdateRelease()">Update Now</button>
+    </div>
+  </div>
+</div>
+
+<!-- MORE APPS BY MORAD MODAL -->
+<div id="moreAppsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="moreAppsTitle">
+  <div class="modal-box">
+    <div class="modal-title" id="moreAppsTitle">More Apps by Morad</div>
+    <div class="modal-body">Free, open-source tools designed to be calm, fast, and easy for everyone.</div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <div class="app-link-row">
+        <div><strong>Housekeeper (macOS)</strong><div style="font-size:0.78rem;color:var(--ink-muted)">Safe Mac cleaner, uninstaller &amp; VPN toolkit</div></div>
+        <button class="pill-btn" onclick="openExternal('https://github.com/aghamorad/Housekeeper')">Open</button>
+      </div>
+      <div class="app-link-row">
+        <div><strong>Housekeeper for Windows</strong><div style="font-size:0.78rem;color:var(--ink-muted)">Safe quarantine cleaner, Clean VPN &amp; DNS helper</div></div>
+        <button class="pill-btn" onclick="openExternal('https://github.com/aghamorad/Housekeeper-Windows')">Open</button>
+      </div>
+      <div class="app-link-row">
+        <div><strong>Bookbind</strong><div style="font-size:0.78rem;color:var(--ink-muted)">Combine loose audio tracks into chaptered M4B audiobooks</div></div>
+        <button class="pill-btn" onclick="openExternal('https://github.com/aghamorad/bookbind')">Open</button>
+      </div>
+      <div class="app-link-row">
+        <div><strong>Virastar</strong><div style="font-size:0.78rem;color:var(--ink-muted)">Persian writing, voice dictation &amp; editing studio</div></div>
+        <button class="pill-btn" onclick="openExternal('https://github.com/aghamorad/virastar')">Open</button>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="pill-btn tour-pill" onclick="closeModal('moreAppsModal')">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- INTERACTIVE SPOTLIGHT + CURVED-ARROW SPEECH-BUBBLE TUTORIAL -->
+<div id="tourLayer" class="tour-layer" role="dialog" aria-modal="true" aria-label="RouteSweep Interactive Guide">
+  <svg id="tourSvg" class="tour-svg">
+    <defs>
+      <mask id="tourSpotlightMask">
+        <rect x="0" y="0" width="100%" height="100%" fill="white" />
+        <rect id="tourCutout" x="0" y="0" width="0" height="0" rx="18" ry="18" fill="black" />
+      </mask>
+      <marker id="tourArrowHead" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+        <path d="M 1 1.5 L 10 6 L 1 10.5 z" fill="#1FB8A3" />
+      </marker>
+    </defs>
+    <rect x="0" y="0" width="100%" height="100%" fill="rgba(7, 10, 16, 0.70)" mask="url(#tourSpotlightMask)" />
+    <path id="tourArrowPath" d="" fill="none" stroke="#1FB8A3" stroke-width="3" stroke-linecap="round" stroke-dasharray="7 5" marker-end="url(#tourArrowHead)" />
+  </svg>
+
+  <div id="tourRing" class="tour-ring"></div>
+
+  <div id="tourBubble" class="tour-bubble">
+    <div class="tour-bot-head">
+      <div class="tour-bot-avatar" aria-hidden="true">
+        <!-- Playful geometric RouteSweep Guide Bot (custom SVG, zero emoji) -->
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="12" y1="3" x2="12" y2="6"/>
+          <circle cx="12" cy="2.5" r="1.2" fill="#ffffff"/>
+          <rect x="4" y="6" width="16" height="12" rx="4.5"/>
+          <circle cx="9.2" cy="11.5" r="1.3" fill="#ffffff"/>
+          <circle cx="14.8" cy="11.5" r="1.3" fill="#ffffff"/>
+          <path d="M9.5 15c.9.9 4.1.9 5 0"/>
+        </svg>
+      </div>
+      <div>
+        <div class="tour-step-tag" id="tourStepTag">Step 1 of 5</div>
+        <div class="tour-title" id="tourTitle">Welcome to RouteSweep</div>
+      </div>
+    </div>
+    <div class="tour-text" id="tourText"></div>
+    <div class="tour-footer">
+      <div class="tour-dots" id="tourDots"></div>
+      <button class="link-btn" onclick="endTour(true)">Skip</button>
+      <button class="pill-btn" id="tourBackBtn" onclick="stepTour(-1)">Back</button>
+      <button class="pill-btn tour-pill" id="tourNextBtn" onclick="stepTour(1)">Next</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const params = new URLSearchParams(location.search);
+const TOKEN = params.get('token') || '';
+const IS_DEMO = params.get('demo') === '1';
+
+const NEARBY_COUNTRIES = ['Turkey', 'United Arab Emirates', 'Armenia', 'Georgia', 'Qatar'];
+const POPULAR_COUNTRIES = ['Germany', 'Netherlands', 'France', 'United Kingdom', 'United States', 'Canada'];
+const STARTER_COUNTRIES = ['Turkey', 'United Arab Emirates', 'Armenia', 'Georgia', 'Germany', 'Netherlands', 'France', 'Qatar'];
+
+const DEPTH_BLURBS = {
+  quick: 'One server per city over settings almost everything accepts. Finishes fast.',
+  thorough: 'Every datacenter in the countries above, over both TCP and UDP. Finds routes the quick pass misses.',
+  careful: 'Everything Thorough does, plus a real page load through each tunnel to prove traffic truly flows.'
+};
+
+const app = {
+  version: '0.4.0',
+  provider: 'surfshark',
+  uiMode: localStorage.getItem('rs.uiMode') || 'simple',
+  simpleDepth: 'quick',
+  granularity: 'city',
+  keepLog: localStorage.getItem('rs.keepLog') === '1',
+  theme: localStorage.getItem('rs.theme') || 'dark',
+  fontScale: parseFloat(localStorage.getItem('rs.fontScale') || '1') || 1,
+  statuses: {},
+  activeVpn: null,
+  detectedCount: 0,
+  locations: [],
+  protocols: [],
+  managesSystemTunnel: false,
+  supportsPorts: false,
+  simpleCountries: new Set(),
+  selectedKeys: new Set(),
+  selectedProtocols: new Set(['openvpntcp']),
+  selectedPorts: new Set([443]),
+  options: {
+    connectTimeout: 45,
+    pingCount: 3,
+    runFetchProbe: false,
+    settleSeconds: 0,
+    cooldownSeconds: 0.75,
+    randomizeOrder: false
+  },
+  probeHost: '1.1.1.1',
+  probeUrl: 'https://www.cloudflare.com/cdn-cgi/trace',
+  snapshot: { isRunning: false, phase: 'Idle', plainPhase: 'Getting ready', completedCount: 0, totalCount: 0, results: [] },
+  advSort: 'best',
+  advSelectedId: null,
+  pollTimer: null,
+  latestUpdateUrl: 'https://github.com/aghamorad/routesweep/releases/latest',
+  tourIndex: -1
+};
+
+const TOUR_STEPS = [
+  {
+    target: '#tour-clients',
+    title: '1. Pick your VPN app',
+    text: 'Choose Surfshark, Windscribe, or ExpressVPN right here. Surfshark checks servers directly without disconnecting your active VPN — even if Surfshark is not installed yet!'
+  },
+  {
+    target: '#tour-countries',
+    title: '2. Pick 2 or 3 countries',
+    text: 'Tap "Nearby" for fast neighboring countries, "Popular" for major hubs, or tap any country pills you want to test. Fewer countries means faster results.'
+  },
+  {
+    target: '#tour-depth',
+    title: '3. Choose how deep to look',
+    text: 'Quick checks one server per city in seconds. Thorough checks every datacenter. Careful loads a real web page to catch tunnels that connect but carry no traffic.'
+  },
+  {
+    target: '#tour-run',
+    title: '4. Hit "Find my best route"',
+    text: 'Press this glowing button and let RouteSweep do the clicking for you. You can stop anytime with one click, and optionally save a clean log to your Documents folder.'
+  },
+  {
+    target: '#tour-mode',
+    title: '5. Simple answer or full numbers',
+    text: 'Your winning server appears right below with clear setup instructions. Need custom ports, per-server pinning, or CSV export? Switch to Advanced anytime!'
+  }
+];
+
+// --- API Helper ---
+async function api(path, opts = {}) {
+  if (IS_DEMO) return demoApi(path, opts);
+  const headers = Object.assign({ 'X-RS-Token': TOKEN }, opts.headers || {});
+  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const resp = await fetch(path, Object.assign({}, opts, { headers }));
+  if (!resp.ok) {
+    let msg = `Request failed (${resp.status})`;
+    try { const j = await resp.json(); if (j.error) msg = j.error; } catch {}
+    throw new Error(msg);
+  }
+  const ct = resp.headers.get('content-type') || '';
+  return ct.includes('application/json') ? resp.json() : resp.text();
+}
+
+// --- Boot ---
+async function boot() {
+  applyTheme(app.theme);
+  applyZoom(app.fontScale);
+  document.getElementById('optKeepLog').checked = app.keepLog;
+
+  try {
+    const data = await api('/api/bootstrap');
+    app.version = data.version || '0.4.0';
+    document.getElementById('appVersionLabel').textContent = 'v' + app.version;
+
+    applyProviderStatuses(data.providers);
+    app.provider = data.defaultProvider.provider;
+    app.managesSystemTunnel = data.defaultProvider.managesSystemTunnel;
+    app.supportsPorts = data.defaultProvider.supportsPorts;
+    app.locations = data.defaultProvider.locations || [];
+    app.protocols = data.defaultProvider.protocols || [];
+    app.snapshot = data.snapshot || app.snapshot;
+
+    initDefaultSelections();
+    applyUiMode(app.uiMode, false);
+    renderAll();
+
+    if (app.snapshot.isRunning) startPolling();
+
+    // Launch guided tour automatically on very first run (or if ?tour=1).
+    if (params.get('tour') === '1' || (!IS_DEMO && !localStorage.getItem('rs.tourDone.v1'))) {
+      const startIdx = parseInt(params.get('step') || '0', 10) || 0;
+      setTimeout(() => startTour(startIdx), 260);
+    }
+
+    if (IS_DEMO) {
+      if (params.get('theme') === 'light') applyTheme('light');
+      if (params.get('mode') === 'advanced') setUiMode('advanced');
+      if (params.get('state') === 'winner') await startSweepNow();
+    }
+
+    // Quiet background update check (never blocks launch).
+    setTimeout(() => checkUpdatesQuietly(), 1800);
+  } catch (err) {
+    showBanner('Could not connect to RouteSweep engine: ' + err.message, true);
+  }
+}
+
+function applyProviderStatuses(pData) {
+  if (!pData) return;
+  app.statuses = pData.statuses || {};
+  app.activeVpn = pData.activeVpn || null;
+  app.detectedCount = pData.detectedCount || 0;
+
+  const summaryEl = document.getElementById('detectedSummary');
+  summaryEl.textContent = app.detectedCount > 0
+    ? `${app.detectedCount} VPN ${app.detectedCount === 1 ? 'client' : 'clients'} detected`
+    : 'Surfshark Direct Check ready';
+
+  for (const kind of ['surfshark', 'windscribe', 'expressvpn']) {
+    const st = app.statuses[kind];
+    const dot = document.getElementById('dot-' + kind);
+    const label = document.getElementById('st-' + kind);
+    const ver = document.getElementById('ver-' + kind);
+    if (!st) continue;
+
+    let color = 'var(--ink-subtle)';
+    let text = 'Missing';
+    if (kind === 'surfshark') {
+      color = 'var(--v-excellent)';
+      text = st.tunnel === 'Connected' ? 'Active' : 'Direct';
+    } else if (st.installed) {
+      if (st.tunnel === 'Connected') { color = 'var(--v-excellent)'; text = 'Active'; }
+      else if (st.loggedIn) { color = 'var(--v-excellent)'; text = 'Ready'; }
+      else { color = 'var(--v-usable)'; text = 'Sign in'; }
+    }
+    dot.style.background = color;
+    label.textContent = text;
+    ver.textContent = st.appVersion ? st.appVersion.split('.').slice(0, 3).join('.') : '';
+  }
+}
+
+function initDefaultSelections() {
+  const known = new Set(getCountries());
+  app.simpleCountries = new Set(STARTER_COUNTRIES.filter(c => known.has(c)));
+  if (app.simpleCountries.size === 0) {
+    getCountries().slice(0, 4).forEach(c => app.simpleCountries.add(c));
+  }
+  applySimplePreset();
+}
+
+// --- Provider & Mode Switching ---
+async function selectProvider(kind) {
+  if (app.snapshot.isRunning || app.provider === kind) return;
+  app.provider = kind;
+  hideBanner();
+  try {
+    const data = await api('/api/provider/data?provider=' + encodeURIComponent(kind));
+    app.managesSystemTunnel = data.managesSystemTunnel;
+    app.supportsPorts = data.supportsPorts;
+    app.locations = data.locations || [];
+    app.protocols = data.protocols || [];
+    app.statuses[kind] = data.status;
+    app.selectedKeys.clear();
+    initDefaultSelections();
+    await api('/api/sweep/clear', { method: 'POST' });
+    app.snapshot.results = [];
+    app.snapshot.completedCount = 0;
+    app.snapshot.totalCount = 0;
+    renderAll();
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+function setUiMode(mode) {
+  applyUiMode(mode, true);
+  renderAll();
+}
+
+function applyUiMode(mode, persist) {
+  app.uiMode = mode === 'advanced' ? 'advanced' : 'simple';
+  if (persist) localStorage.setItem('rs.uiMode', app.uiMode);
+
+  document.getElementById('mode-simple').classList.toggle('active', app.uiMode === 'simple');
+  document.getElementById('mode-advanced').classList.toggle('active', app.uiMode === 'advanced');
+  document.getElementById('simpleControls').style.display = app.uiMode === 'simple' ? 'flex' : 'none';
+  document.getElementById('advancedControls').style.display = app.uiMode === 'advanced' ? 'flex' : 'none';
+  document.getElementById('tour-depth').style.display = app.uiMode === 'simple' ? 'flex' : 'none';
+  document.getElementById('step3Head').style.display = app.uiMode === 'simple' ? 'flex' : 'none';
+
+  if (app.uiMode === 'simple') applySimplePreset();
+}
+
+function setSimpleDepth(depth) {
+  app.simpleDepth = depth;
+  applySimplePreset();
+  renderAll();
+}
+
+function applySimplePreset() {
+  const d = app.simpleDepth;
+  app.granularity = d === 'quick' ? 'city' : 'datacenter';
+  const supported = new Set(app.protocols.map(p => p.id));
+
+  let wanted = d === 'quick'
+    ? ['tcp', 'wireguard', 'openvpntcp']
+    : d === 'thorough'
+      ? ['tcp', 'udp', 'wireguard', 'openvpntcp', 'openvpnudp']
+      : Array.from(supported);
+
+  wanted = wanted.filter(x => supported.has(x));
+  if (d === 'quick' && app.provider === 'surfshark' && supported.has('openvpntcp')) {
+    wanted = ['openvpntcp'];
+  }
+  app.selectedProtocols = new Set(wanted.length ? wanted : Array.from(supported));
+
+  const availPorts = getAvailablePorts();
+  if (availPorts.length === 0) {
+    app.selectedPorts = new Set();
+  } else {
+    const pref = d === 'quick' ? [443] : d === 'thorough' ? [443, 80, 1194] : availPorts;
+    const pinned = pref.filter(p => availPorts.includes(p));
+    app.selectedPorts = new Set(pinned.length ? pinned : availPorts);
+  }
+
+  if (d === 'quick') {
+    app.options.runFetchProbe = false; app.options.pingCount = 3; app.options.settleSeconds = 0;
+  } else if (d === 'thorough') {
+    app.options.runFetchProbe = true; app.options.pingCount = 4; app.options.settleSeconds = 0.5;
+  } else {
+    app.options.runFetchProbe = true; app.options.pingCount = 8; app.options.settleSeconds = 1.5;
+  }
+  app.options.randomizeOrder = false;
+
+  syncSimpleCountriesToKeys();
+}
+
+function syncSimpleCountriesToKeys() {
+  app.selectedKeys.clear();
+  const rows = getGroupedRows('');
+  for (const row of rows) {
+    if (app.simpleCountries.has(row.country)) app.selectedKeys.add(row.id);
+  }
+}
+
+function toggleSimpleCountry(name) {
+  if (app.simpleCountries.has(name)) app.simpleCountries.delete(name);
+  else app.simpleCountries.add(name);
+  syncSimpleCountriesToKeys();
+  renderAll();
+}
+
+function pickPresetCountries(preset) {
+  const known = new Set(getCountries());
+  const list = preset === 'nearby' ? NEARBY_COUNTRIES : POPULAR_COUNTRIES;
+  app.simpleCountries = new Set(list.filter(c => known.has(c)));
+  syncSimpleCountriesToKeys();
+  renderAll();
+}
+
+function clearSimpleCountries() {
+  app.simpleCountries.clear();
+  syncSimpleCountriesToKeys();
+  renderAll();
+}
+
+// --- Advanced Helpers ---
+function setGranularity(g) {
+  if (app.granularity === g) return;
+  app.granularity = g;
+  app.selectedKeys.clear();
+  renderAll();
+}
+
+function toggleAdvRow(id) {
+  if (app.selectedKeys.has(id)) app.selectedKeys.delete(id);
+  else app.selectedKeys.add(id);
+  renderAll();
+}
+
+function selectAllVisibleServers() {
+  const q = document.getElementById('advSearch').value || '';
+  for (const r of getGroupedRows(q)) app.selectedKeys.add(r.id);
+  renderAll();
+}
+
+function clearAdvServers() {
+  app.selectedKeys.clear();
+  renderAll();
+}
+
+function toggleProtocol(id) {
+  if (app.selectedProtocols.has(id)) {
+    app.selectedProtocols.delete(id);
+  } else {
+    app.selectedProtocols.add(id);
+    const opt = app.protocols.find(p => p.id === id);
+    if (opt && opt.ports && opt.ports.length && !opt.ports.some(p => app.selectedPorts.has(p))) {
+      app.selectedPorts.add(opt.ports[0]);
+    }
+  }
+  renderAll();
+}
+
+function togglePort(port) {
+  if (app.selectedPorts.has(port)) app.selectedPorts.delete(port);
+  else app.selectedPorts.add(port);
+  renderAll();
+}
+
+function syncAdvOptions() {
+  app.options.runFetchProbe = document.getElementById('optFetchProbe').checked;
+  app.options.randomizeOrder = document.getElementById('optRandomize').checked;
+  app.options.connectTimeout = Math.max(5, Math.min(120, parseFloat(document.getElementById('optTimeout').value) || 45));
+  app.options.pingCount = Math.max(1, Math.min(20, parseInt(document.getElementById('optPingCount').value, 10) || 4));
+  app.probeHost = (document.getElementById('optProbeHost').value || '1.1.1.1').trim();
+  app.probeUrl = (document.getElementById('optProbeUrl').value || 'https://www.cloudflare.com/cdn-cgi/trace').trim();
+  renderRunControls();
+}
+
+function toggleKeepLog() {
+  app.keepLog = document.getElementById('optKeepLog').checked;
+  localStorage.setItem('rs.keepLog', app.keepLog ? '1' : '0');
+}
+
+// --- Data Computations ---
+function getCountries() {
+  const map = new Map();
+  for (const loc of app.locations) {
+    if (!map.has(loc.country)) map.set(loc.country, loc.countryCode || '');
+  }
+  return Array.from(map.keys()).sort((a, b) => a.localeCompare(b));
+}
+
+function getCountryChoices() {
+  const map = new Map();
+  for (const loc of app.locations) {
+    if (!map.has(loc.country)) map.set(loc.country, (loc.countryCode || '').toUpperCase());
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, code]) => ({ name, code }));
+}
+
+function getGroupedRows(query) {
+  let rows;
+  if (app.granularity === 'city') {
+    const byCity = new Map();
+    for (const loc of app.locations) {
+      const key = `${loc.countryCode}|${loc.city}`;
+      if (!byCity.has(key)) byCity.set(key, { id: key, representative: loc, members: [] });
+      byCity.get(key).members.push(loc);
+    }
+    rows = Array.from(byCity.values()).map(g => ({
+      id: g.id,
+      representative: g.representative,
+      country: g.representative.country,
+      city: g.representative.city || g.representative.country,
+      nodeCount: g.members.length,
+      members: g.members
+    }));
+  } else {
+    rows = app.locations.map(loc => ({
+      id: loc.id,
+      representative: loc,
+      country: loc.country,
+      city: loc.city || loc.country,
+      nodeCount: 1,
+      members: [loc]
+    }));
+  }
+
+  const q = (query || '').trim().toLowerCase();
+  if (q) {
+    rows = rows.filter(r =>
+      r.city.toLowerCase().includes(q) ||
+      r.country.toLowerCase().includes(q) ||
+      (r.representative.node || '').toLowerCase().includes(q)
+    );
+  }
+  return rows.sort((a, b) => a.country.localeCompare(b.country) || a.city.localeCompare(b.city));
+}
+
+function getAvailablePorts() {
+  const set = new Set();
+  for (const p of app.protocols) {
+    if (!app.selectedProtocols.has(p.id)) continue;
+    for (const port of (p.ports || [])) set.add(port);
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+function computeTargetCount() {
+  const rows = getGroupedRows('').filter(r => app.selectedKeys.has(r.id));
+  if (!rows.length || !app.selectedProtocols.size) return 0;
+  let count = 0;
+  for (const r of rows) {
+    const pins = app.granularity === 'city' ? 1 : r.members.length;
+    for (const p of app.protocols) {
+      if (!app.selectedProtocols.has(p.id)) continue;
+      if (!p.ports || !p.ports.length) count += pins;
+      else count += pins * p.ports.filter(port => app.selectedPorts.has(port)).length;
+    }
+  }
+  return count;
+}
+
+function estimateSeconds(targetCount) {
+  if (!targetCount) return 0;
+  if (!app.managesSystemTunnel) return targetCount * 2.2;
+  const per = Math.min(app.options.connectTimeout, 14) + app.options.settleSeconds + app.options.pingCount * 0.5 + (app.options.runFetchProbe ? 2.5 : 0) + app.options.cooldownSeconds + 1.0;
+  return targetCount * per;
+}
+
+function formatEstimate(sec) {
+  if (sec < 1) return '';
+  if (sec < 90) return `about ${Math.round(sec)}s`;
+  const m = Math.round(sec / 60);
+  return m < 60 ? `about ${m} min` : `about ${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+// --- Rendering ---
+function renderAll() {
+  renderProviderHeader();
+  renderSimplePanel();
+  renderAdvancedServers();
+  renderAdvancedProtocols();
+  renderRunControls();
+  renderResultsStage();
+}
+
+function renderProviderHeader() {
+  const display = { surfshark: 'Surfshark', windscribe: 'Windscribe', expressvpn: 'ExpressVPN' }[app.provider];
+  document.getElementById('headerProviderTitle').textContent = display;
+  document.getElementById('headerProviderSub').textContent = app.managesSystemTunnel
+    ? 'Find the VPN route that carries real traffic'
+    : 'Direct cluster check · active VPN untouched';
+
+  document.querySelectorAll('.client-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.provider === app.provider);
+    btn.disabled = app.snapshot.isRunning;
+  });
+
+  const shield = document.getElementById('shieldStatus');
+  const shieldText = document.getElementById('shieldText');
+  if (app.activeVpn) {
+    if (!app.managesSystemTunnel) {
+      shield.className = 'shield-line ok';
+      shieldText.textContent = `${app.activeVpn} stays connected during Surfshark direct checks.`;
+    } else {
+      shield.className = 'shield-line warn';
+      shieldText.textContent = `${app.activeVpn} is active — live tunnel sweeps ask before switching.`;
+    }
+  } else {
+    shield.className = 'shield-line';
+    shieldText.textContent = app.managesSystemTunnel
+      ? 'Tests each server and protocol one by one and ranks the best.'
+      : 'Probes Surfshark clusters directly without disconnecting your active VPN.';
+  }
+
+  const st = app.statuses[app.provider];
+  document.getElementById('footerProvider').textContent = display;
+  document.getElementById('footerDot').style.background = (st && st.isDrivable) ? 'var(--accent)' : 'var(--ink-subtle)';
+  document.getElementById('footerSummary').textContent = !app.managesSystemTunnel
+    ? 'direct check · active VPN untouched'
+    : (!st || !st.installed) ? 'not installed' : (st.loggedIn ? 'ready' : 'signed out');
+  document.getElementById('footerActivity').textContent = app.snapshot.isRunning && app.snapshot.activity
+    ? '· ' + app.snapshot.activity
+    : '';
+}
+
+function renderSimplePanel() {
+  const choices = getCountryChoices();
+  document.getElementById('simplePickedCount').textContent = app.simpleCountries.size === 0
+    ? 'none picked' : `${app.simpleCountries.size} picked`;
+
+  const picked = Array.from(app.simpleCountries).sort((a, b) => a.localeCompare(b));
+  document.getElementById('simplePickedSummary').textContent = picked.length === 0
+    ? 'Nothing picked yet — tap a few countries or click Nearby.'
+    : picked.length <= 6
+      ? 'Looking in: ' + picked.join(', ') + '.'
+      : `Looking in: ${picked.slice(0, 6).join(', ')}, and ${picked.length - 6} more.`;
+
+  const box = document.getElementById('simpleCountryBox');
+  if (!choices.length) {
+    box.innerHTML = `<div style="font-size:0.82rem;color:var(--ink-muted);padding:6px">No server list loaded for this provider yet.</div>`;
+  } else {
+    box.innerHTML = choices.map(c => {
+      const on = app.simpleCountries.has(c.name);
+      return `<button class="country-chip${on ? ' active' : ''}" onclick="toggleSimpleCountry(${jsStr(c.name)})">
+        ${c.code ? `<span class="cc-badge">${esc(c.code)}</span>` : ''}
+        <span>${esc(c.name)}</span>
+      </button>`;
+    }).join('');
+  }
+
+  for (const d of ['quick', 'thorough', 'careful']) {
+    document.getElementById('depth-' + d).classList.toggle('active', app.simpleDepth === d);
+  }
+  document.getElementById('depthBlurb').textContent = DEPTH_BLURBS[app.simpleDepth];
+}
+
+function renderAdvancedServers() {
+  document.getElementById('gran-city').classList.toggle('active', app.granularity === 'city');
+  document.getElementById('gran-dc').classList.toggle('active', app.granularity === 'datacenter');
+
+  const q = document.getElementById('advSearch').value || '';
+  const rows = getGroupedRows(q);
+  document.getElementById('advServerCount').textContent = `${app.selectedKeys.size} of ${rows.length}`;
+
+  const el = document.getElementById('advServerList');
+  if (!rows.length) {
+    el.innerHTML = `<div style="padding:10px;font-size:0.82rem;color:var(--ink-muted)">${app.locations.length ? 'Nothing matches your search.' : 'No servers loaded.'}</div>`;
+    return;
+  }
+
+  el.innerHTML = rows.slice(0, 260).map(r => {
+    const on = app.selectedKeys.has(r.id);
+    const cc = (r.representative.countryCode || '').toUpperCase();
+    const sub = app.granularity === 'datacenter' && r.representative.node
+      ? `${r.country} · ${r.representative.node}`
+      : r.country;
+    return `<button class="server-row${on ? ' active' : ''}" onclick="toggleAdvRow(${jsStr(r.id)})">
+      <input type="checkbox" ${on ? 'checked' : ''} tabindex="-1" style="pointer-events:none" />
+      ${cc ? `<span class="cc-badge">${esc(cc)}</span>` : ''}
+      <div class="server-row-main">
+        <div class="server-row-city">${esc(r.city)}</div>
+        <div class="server-row-sub">${esc(sub)}</div>
+      </div>
+      ${app.granularity === 'city' && r.nodeCount > 1 ? `<span class="cc-badge">${r.nodeCount}</span>` : ''}
+    </button>`;
+  }).join('');
+}
+
+function renderAdvancedProtocols() {
+  const ports = getAvailablePorts();
+  document.getElementById('advPortCount').textContent = ports.length
+    ? (app.selectedPorts.size === 1 ? '1 port' : `${app.selectedPorts.size} ports`)
+    : '';
+
+  const el = document.getElementById('advProtocolList');
+  el.innerHTML = app.protocols.map(p => {
+    const on = app.selectedProtocols.has(p.id);
+    const portChips = (on && p.ports && p.ports.length)
+      ? `<div class="pill-row" style="margin-top:4px">${p.ports.map(pt =>
+          `<button class="pill-btn${app.selectedPorts.has(pt) ? ' active' : ''}" style="min-height:28px;padding:3px 9px;font-size:0.75rem" onclick="togglePort(${pt})">${pt}</button>`
+        ).join('')}</div>`
+      : '';
+    return `<div class="proto-item${on ? ' active' : ''}">
+      <label class="proto-head">
+        <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleProtocol(${jsStr(p.id)})" />
+        <span>${esc(p.title)}</span>
+      </label>
+      <div class="proto-note">${esc(p.note)}</div>
+      ${portChips}
+    </div>`;
+  }).join('');
+}
+
+function renderRunControls() {
+  const count = computeTargetCount();
+  const est = formatEstimate(estimateSeconds(count));
+  const running = app.snapshot.isRunning;
+  const st = app.statuses[app.provider];
+  const drivable = st ? st.isDrivable : false;
+
+  document.getElementById('routeEstimate').textContent = count > 0
+    ? `${count === 1 ? '1 route' : count + ' routes'}${est ? ' · ' + est : ''}`
+    : '0 routes';
+
+  const btn = document.getElementById('runActionBtn');
+  const label = document.getElementById('runActionLabel');
+  if (running) {
+    btn.className = 'primary-btn danger';
+    btn.disabled = false;
+    label.textContent = 'Stop sweep';
+  } else {
+    btn.className = 'primary-btn';
+    btn.disabled = count === 0 || !drivable;
+    label.textContent = app.uiMode === 'simple' ? 'Find my best route' : 'Run sweep';
+  }
+
+  let hint = '';
+  const display = { surfshark: 'Surfshark', windscribe: 'Windscribe', expressvpn: 'ExpressVPN' }[app.provider];
+  if (!st || !st.installed) {
+    hint = `${display} is not installed on this PC. Install its Windows app first, or switch to Surfshark Direct Check.`;
+  } else if (!st.loggedIn) {
+    hint = st.advisory || `Open ${display}, sign in, then press Refresh.`;
+  } else if (count === 0) {
+    hint = 'Choose at least one country above to begin.';
+  } else if (!app.managesSystemTunnel) {
+    hint = `Checks ${count} Surfshark ${count === 1 ? 'cluster' : 'clusters'} directly (${est}) without touching your active VPN.`;
+  } else {
+    hint = `Your VPN will connect and disconnect during the test (${est}). That is normal.`;
+  }
+  document.getElementById('idleHintText').textContent = hint;
+
+  const chip = document.getElementById('runningChip');
+  chip.style.display = running ? 'inline-flex' : 'none';
+  document.getElementById('runningChipText').textContent = `${app.snapshot.completedCount}/${app.snapshot.totalCount}`;
+
+  const hasResults = (app.snapshot.results || []).length > 0;
+  document.getElementById('btnExport').disabled = !hasResults;
+  document.getElementById('btnClear').disabled = !hasResults || running;
+  document.getElementById('btnRefresh').disabled = running;
+  const baseBtn = document.getElementById('btnBaseline');
+  if (baseBtn) baseBtn.disabled = running;
+}
+
+function renderResultsStage() {
+  const stage = document.getElementById('tour-results');
+  const results = app.snapshot.results || [];
+  const running = app.snapshot.isRunning;
+
+  if (app.uiMode === 'advanced') {
+    stage.innerHTML = renderAdvancedResultsHtml(results, running);
+    return;
+  }
+
+  if (!results.length) {
+    if (running) {
+      const pct = app.snapshot.totalCount > 0
+        ? Math.round((app.snapshot.completedCount / app.snapshot.totalCount) * 100)
+        : 8;
+      stage.innerHTML = `<div class="progress-stage">
+        <div class="spinner"></div>
+        <div style="font-size:1.15rem;font-weight:750">${esc(app.snapshot.plainPhase || 'Testing routes…')}</div>
+        <div class="mono" style="font-size:0.88rem;color:var(--ink-muted)">${esc(app.snapshot.currentTarget ? app.snapshot.currentTarget.displayLabel : app.snapshot.activity)}</div>
+        <div class="tabular" style="font-size:0.82rem;color:var(--ink-muted)">${app.snapshot.completedCount} of ${app.snapshot.totalCount} tested</div>
+        <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${Math.max(4, pct)}%"></div></div>
+        <div style="font-size:0.82rem;color:var(--ink-muted);max-width:420px">${app.managesSystemTunnel
+          ? 'Keep this window open while your VPN switches servers. Stopping anytime cleanly disconnects.'
+          : 'Probing Surfshark clusters directly. Your current VPN stays connected the entire time.'}</div>
+      </div>`;
+      return;
+    }
+
+    stage.innerHTML = `<div class="stage-narrow">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="brand-mark" style="width:40px;height:40px;border-radius:13px">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/>
+            <path d="M7.5 6h5a4 4 0 0 1 0 8h-1a4 4 0 0 0 0 8h5"/>
+          </svg>
+        </div>
+        <div>
+          <h1 style="margin:0;font-size:1.38rem;font-weight:800;letter-spacing:-0.02em">Nothing tested yet</h1>
+          <div style="font-size:0.88rem;color:var(--ink-muted);margin-top:2px">${app.managesSystemTunnel
+            ? 'Pick a few countries on the left and press Find my best route.'
+            : 'Pick a few countries on the left and press Find my best route. Surfshark mode finishes in seconds and leaves your active VPN untouched.'}</div>
+        </div>
+      </div>
+
+      <div class="explain-list">
+        <div class="explain-row">
+          <div class="explain-num">1</div>
+          <div>
+            <div class="explain-title">The country matters less than you expect</div>
+            <div class="explain-text">The same city can hang forever on one protocol and open instantly on TCP 443. RouteSweep tests those hidden combinations for you.</div>
+          </div>
+        </div>
+        <div class="explain-row">
+          <div class="explain-num">2</div>
+          <div>
+            <div class="explain-title">${app.managesSystemTunnel ? 'It tries one route at a time' : 'Your active VPN stays completely safe'}</div>
+            <div class="explain-text">${app.managesSystemTunnel
+              ? 'Because Windows holds one VPN tunnel at a time, RouteSweep connects, measures, disconnects, and moves to the next candidate.'
+              : 'Surfshark Direct Check measures IPv4 DNS, TCP port 1443/443 handshakes, and native ICMP ping directly — zero disconnects.'}</div>
+          </div>
+        </div>
+        <div class="explain-row">
+          <div class="explain-num">3</div>
+          <div>
+            <div class="explain-title">Only routes that truly carry traffic can win</div>
+            <div class="explain-text">Fastest to connect, lowest latency, and verified reachability. Routes that fail or drop packets sink straight to the bottom.</div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <button class="pill-btn tour-pill" onclick="startTour(0)">Take the 30-second interactive guide</button>
+      </div>
+    </div>`;
+    return;
+  }
+
+  const ranked = [...results].sort((a, b) => a.score - b.score);
+  const winner = ranked.find(r => r.verdict !== 'Failed');
+
+  let html = `<div class="stage-narrow">`;
+  if (running) {
+    const pct = app.snapshot.totalCount > 0 ? Math.round((app.snapshot.completedCount / app.snapshot.totalCount) * 100) : 10;
+    html += `<div style="display:flex;align-items:center;gap:12px;padding:12px 15px;border-radius:16px;background:var(--surface);border:1px solid var(--hairline)">
+      <div class="spinner" style="width:20px;height:20px;border-width:2.5px"></div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:0.86rem;font-weight:700">${esc(app.snapshot.plainPhase)} · ${app.snapshot.completedCount}/${app.snapshot.totalCount}</div>
+        <div class="mono" style="font-size:0.76rem;color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(app.snapshot.currentTarget ? app.snapshot.currentTarget.displayLabel : app.snapshot.activity)}</div>
+      </div>
+      <div class="progress-bar-track" style="max-width:130px"><div class="progress-bar-fill" style="width:${Math.max(4, pct)}%"></div></div>
+    </div>`;
+  }
+
+  if (winner) {
+    const t = winner.target;
+    const cc = (t.location.countryCode || '--').toUpperCase();
+    const city = t.location.city || t.location.country;
+    const instr = buildUseInstructions(t);
+    html += `<section class="winner-panel">
+      <div class="winner-top">
+        <div class="winner-cc">${esc(cc)}</div>
+        <div style="flex:1;min-width:0">
+          <div class="winner-city">${esc(city)}</div>
+          <div class="winner-sub">${esc(t.location.country)} · via ${esc(t.routeLabel.toUpperCase())}</div>
+        </div>
+        ${verdictBadge(winner.verdict)}
+      </div>
+      <div style="font-size:0.91rem;line-height:1.48">${esc(plainReason(winner))}</div>
+      <div class="stats-row">
+        <div class="stat-cell"><div class="stat-label">Connect time</div><div class="stat-val">${fmtSec(winner.connectSeconds)}</div></div>
+        <div class="stat-cell"><div class="stat-label">Round trip ping</div><div class="stat-val">${fmtMs(winner.pingMs)}</div></div>
+        <div class="stat-cell"><div class="stat-label">Traffic / Fetch</div><div class="stat-val">${fmtSec(winner.fetchSeconds)}</div></div>
+      </div>
+      ${winner.exitIp ? `<div class="mono" style="font-size:0.78rem;color:var(--ink-muted)">Endpoint: ${esc(winner.exitIp)}${winner.exitCountry ? ' · ' + esc(winner.exitCountry) : ''}</div>` : ''}
+      <div class="instructions-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <strong style="font-size:0.84rem">How to use this winner</strong>
+          <button class="pill-btn" style="min-height:30px;padding:4px 11px;font-size:0.76rem" onclick="copyText(${jsStr(instr)}, 'Copied setup instructions!')">Copy instructions</button>
+        </div>
+        <div style="font-size:0.87rem;color:var(--ink)">${esc(instr)}</div>
+      </div>
+    </section>`;
+  } else {
+    html += `<section class="winner-panel" style="border-color:rgba(242,133,51,0.5);background:rgba(242,133,51,0.12)">
+      <div style="font-size:1.2rem;font-weight:800">Not one route came back usable</div>
+      <div style="font-size:0.88rem;color:var(--ink-muted)">Every tested route timed out or carried no traffic. Try switching depth to <strong>Thorough</strong>, picking a different set of countries, or checking your internet connection.</div>
+    </section>`;
+  }
+
+  html += `<div>
+    <div style="font-size:0.92rem;font-weight:700;margin-bottom:4px">Everything RouteSweep tested</div>
+    <div style="font-size:0.79rem;color:var(--ink-muted);margin-bottom:10px">Best first. Anything marked Failed did not carry usable traffic.</div>
+    <div class="ranked-list">
+      ${ranked.map(r => {
+        const isWin = winner && r.id === winner.id;
+        const cc = (r.target.location.countryCode || '').toUpperCase();
+        return `<div class="ranked-item">
+          <span class="dot" style="background:${verdictColor(r.verdict)}"></span>
+          ${cc ? `<span class="cc-badge">${esc(cc)}</span>` : ''}
+          <div class="ranked-info">
+            <div class="ranked-name">${esc(r.target.location.city || r.target.location.country)}${isWin ? ' — Best' : ''}</div>
+            ${r.failureReason && r.verdict === 'Failed' ? `<div class="ranked-fail">${esc(r.failureReason)}</div>` : ''}
+          </div>
+          <span class="mono" style="font-size:0.78rem;color:var(--ink-muted)">${r.pingMs != null ? Math.round(r.pingMs) + ' ms' : '—'}</span>
+          <span class="mono" style="font-size:0.76rem;color:var(--ink-muted)">${esc(r.target.routeLabel.toUpperCase())}</span>
+          ${verdictBadge(r.verdict)}
+        </div>`;
+      }).join('')}
+    </div>
+  </div>
+  <div>
+    <button class="pill-btn" onclick="setUiMode('advanced')">Show me the full numbers table</button>
+  </div></div>`;
+
+  stage.innerHTML = html;
+}
+
+function renderAdvancedResultsHtml(results, running) {
+  const reachable = results.filter(r => r.verdict !== 'Failed');
+  const best = [...reachable].sort((a, b) => a.score - b.score)[0];
+  const bestPing = results.map(r => r.pingMs).filter(v => v != null).sort((a, b) => a - b)[0];
+  const basePing = app.snapshot.baseline && app.snapshot.baseline.pingMs != null
+    ? `no-tunnel ${Math.round(app.snapshot.baseline.pingMs)} ms` : '';
+
+  let html = `<div class="adv-summary">
+    <div class="stat-cell"><div class="stat-label">Tested</div><div class="stat-val">${app.snapshot.completedCount}/${app.snapshot.totalCount}</div></div>
+    <div class="stat-cell"><div class="stat-label">Reachable</div><div class="stat-val" style="color:${reachable.length ? 'var(--v-excellent)' : 'var(--ink-muted)'}">${reachable.length}</div></div>
+    <div class="stat-cell"><div class="stat-label">Best route</div><div class="stat-val" style="font-size:0.98rem">${best ? esc(best.target.location.city) + ' · ' + esc(best.target.routeLabel.toUpperCase()) : '—'}</div></div>
+    <div class="stat-cell"><div class="stat-label">Best ping</div><div class="stat-val">${bestPing != null ? Math.round(bestPing) + ' ms' : '—'}</div>${basePing ? `<div style="font-size:0.72rem;color:var(--ink-muted)">${esc(basePing)}</div>` : ''}</div>
+  </div>`;
+
+  if (!results.length) {
+    html += `<div class="progress-stage" style="height:auto;padding:56px 20px">
+      ${running ? '<div class="spinner"></div>' : ''}
+      <div style="font-size:1.1rem;font-weight:750">${running ? esc(app.snapshot.plainPhase) : 'No routes tested yet'}</div>
+      <div style="font-size:0.86rem;color:var(--ink-muted);max-width:440px">${running
+        ? esc(app.snapshot.activity)
+        : 'Pick servers, protocols, and ports on the left, then click Run sweep.'}</div>
+    </div>`;
+    return html;
+  }
+
+  const sorted = sortResults(results, app.advSort);
+  html += `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:10px">
+    <div style="font-size:0.84rem;font-weight:650">${results.length === 1 ? '1 route' : results.length + ' routes'}</div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <label style="font-size:0.80rem;color:var(--ink-muted)">Sort</label>
+      <select class="text-input" style="width:auto;min-height:32px;padding:4px 10px" onchange="app.advSort=this.value;renderResultsStage()">
+        <option value="best"${app.advSort === 'best' ? ' selected' : ''}>Best route</option>
+        <option value="ping"${app.advSort === 'ping' ? ' selected' : ''}>Lowest ping</option>
+        <option value="connect"${app.advSort === 'connect' ? ' selected' : ''}>Fastest connect</option>
+        <option value="loss"${app.advSort === 'loss' ? ' selected' : ''}>Least loss</option>
+        <option value="fetch"${app.advSort === 'fetch' ? ' selected' : ''}>Fastest fetch</option>
+        <option value="location"${app.advSort === 'location' ? ' selected' : ''}>Location</option>
+      </select>
+    </div>
+  </div>
+  <div class="data-table-wrap">
+    <table class="data-table">
+      <thead><tr>
+        <th>Location</th><th>Country</th><th>Route</th><th>Connect</th><th>Ping</th><th>Jitter</th><th>Loss</th><th>Fetch</th><th>Verdict</th><th>Note</th>
+      </tr></thead>
+      <tbody>
+        ${sorted.map(r => `<tr class="${app.advSelectedId === r.id ? 'selected' : ''}" onclick="app.advSelectedId=${jsStr(r.id)};renderResultsStage()">
+          <td><strong>${esc(r.target.location.city || r.target.location.country)}</strong>${r.target.location.node ? `<div style="font-size:0.72rem;color:var(--ink-muted)">${esc(r.target.location.node)}</div>` : ''}</td>
+          <td>${esc(r.target.location.country)}</td>
+          <td class="mono">${esc(r.target.routeLabel)}</td>
+          <td class="tabular">${fmtSec(r.connectSeconds)}</td>
+          <td class="tabular">${fmtMs(r.pingMs)}</td>
+          <td class="tabular">${fmtMs(r.jitterMs)}</td>
+          <td class="tabular">${r.packetLoss != null ? Math.round(r.packetLoss * 100) + '%' : '—'}</td>
+          <td class="tabular">${fmtSec(r.fetchSeconds)}</td>
+          <td>${verdictBadge(r.verdict)}</td>
+          <td style="color:var(--ink-muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.failureReason || '')}">${esc(r.failureReason || '')}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+  </div>`;
+  return html;
+}
+
+function sortResults(list, mode) {
+  const arr = [...list];
+  const big = 1e12;
+  if (mode === 'ping') return arr.sort((a, b) => (a.pingMs ?? big) - (b.pingMs ?? big));
+  if (mode === 'connect') return arr.sort((a, b) => (a.connectSeconds ?? big) - (b.connectSeconds ?? big));
+  if (mode === 'loss') return arr.sort((a, b) => (a.packetLoss ?? big) - (b.packetLoss ?? big));
+  if (mode === 'fetch') return arr.sort((a, b) => (a.fetchSeconds ?? big) - (b.fetchSeconds ?? big));
+  if (mode === 'location') return arr.sort((a, b) => a.target.location.country.localeCompare(b.target.location.country) || a.target.location.city.localeCompare(b.target.location.city));
+  return arr.sort((a, b) => a.score - b.score);
+}
+
+// --- Sweep Execution ---
+function handleRunOrStop() {
+  if (app.snapshot.isRunning) {
+    stopSweep();
+    return;
+  }
+  if (app.managesSystemTunnel && app.activeVpn) {
+    const display = { surfshark: 'Surfshark', windscribe: 'Windscribe', expressvpn: 'ExpressVPN' }[app.provider];
+    document.getElementById('vpnGuardBody').textContent =
+      `${app.activeVpn} is connected right now. Running a live tunnel sweep on ${display} will temporarily disconnect it. Surfshark Direct Check tests servers without touching your active VPN.`;
+    openModal('vpnGuardModal');
+    return;
+  }
+  startSweepNow();
+}
+
+function switchToSurfsharkFromGuard() {
+  closeModal('vpnGuardModal');
+  selectProvider('surfshark');
+}
+
+function confirmLiveTunnelSweep() {
+  closeModal('vpnGuardModal');
+  startSweepNow();
+}
+
+async function startSweepNow() {
+  hideBanner();
+  const payload = {
+    provider: app.provider,
+    selectedKeys: Array.from(app.selectedKeys),
+    perDatacenter: app.granularity === 'datacenter',
+    selectedProtocols: Array.from(app.selectedProtocols),
+    selectedPorts: Array.from(app.selectedPorts),
+    probeHost: app.probeHost,
+    probeUrl: app.probeUrl,
+    options: Object.assign({}, app.options, { keepLog: app.keepLog })
+  };
+
+  try {
+    const res = await api('/api/sweep/start', { method: 'POST', body: JSON.stringify(payload) });
+    app.snapshot = res.snapshot;
+    renderAll();
+    startPolling();
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+async function stopSweep() {
+  try {
+    const res = await api('/api/sweep/stop', { method: 'POST' });
+    app.snapshot = res.snapshot;
+    stopPolling();
+    renderAll();
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+async function measureBaseline() {
+  hideBanner();
+  try {
+    const res = await api('/api/sweep/baseline', {
+      method: 'POST',
+      body: JSON.stringify({ probeHost: app.probeHost, probeUrl: app.probeUrl, options: app.options })
+    });
+    app.snapshot = res.snapshot;
+    renderAll();
+    startPolling();
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+function startPolling() {
+  stopPolling();
+  app.pollTimer = setInterval(async () => {
+    try {
+      const snap = await api('/api/sweep/status');
+      app.snapshot = snap;
+      if (snap.errorMessage) showBanner(snap.errorMessage, true);
+      else if (snap.logBanner) showBanner(snap.logBanner, false);
+      renderAll();
+      if (!snap.isRunning) stopPolling();
+    } catch {
+      stopPolling();
+    }
+  }, 450);
+}
+
+function stopPolling() {
+  if (app.pollTimer) {
+    clearInterval(app.pollTimer);
+    app.pollTimer = null;
+  }
+}
+
+async function refreshAll() {
+  hideBanner();
+  try {
+    const provs = await api('/api/providers');
+    applyProviderStatuses(provs);
+    const data = await api('/api/provider/data?provider=' + encodeURIComponent(app.provider));
+    app.locations = data.locations || [];
+    app.protocols = data.protocols || [];
+    app.statuses[app.provider] = data.status;
+    if (app.uiMode === 'simple') applySimplePreset();
+    renderAll();
+    showBanner('Refreshed VPN clients and server lists.', false);
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+async function refreshProviderLocations() {
+  try {
+    showBanner('Downloading latest server list…', false);
+    const res = await api('/api/locations/refresh?provider=' + encodeURIComponent(app.provider), { method: 'POST' });
+    app.locations = res.locations || app.locations;
+    if (app.uiMode === 'simple') applySimplePreset();
+    renderAll();
+    showBanner(`Server list refreshed (${res.count} servers).`, false);
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+async function clearResults() {
+  try {
+    const res = await api('/api/sweep/clear', { method: 'POST' });
+    app.snapshot = res.snapshot;
+    app.advSelectedId = null;
+    renderAll();
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+async function exportCsv() {
+  try {
+    const csv = await api('/api/export/csv');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `RouteSweep-${app.provider}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showBanner('Exported CSV file.', false);
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+async function openLogFolder() {
+  try { await api('/api/log/open', { method: 'POST' }); } catch {}
+}
+
+// --- Updates & External Links ---
+async function checkUpdatesQuietly() {
+  try {
+    const res = await api('/api/update');
+    if (res && res.updateAvailable) showUpdatePopup(res);
+  } catch {}
+}
+
+async function checkUpdatesManual() {
+  try {
+    const res = await api('/api/update');
+    if (res.updateAvailable) showUpdatePopup(res);
+    else showBanner(res.summary || `You are running the latest version (v${app.version}).`, false);
+  } catch (err) {
+    showBanner('Could not check updates right now.', false);
+  }
+}
+
+function showUpdatePopup(res) {
+  app.latestUpdateUrl = res.releaseUrl || 'https://github.com/aghamorad/routesweep/releases/latest';
+  document.getElementById('updateModalTitle').textContent = `RouteSweep v${res.latestVersion} is ready`;
+  document.getElementById('updateModalBody').textContent =
+    `${res.summary || 'A newer release is available.'} Clicking Update Now opens the official download page so you can grab the latest Windows zip.`;
+  openModal('updateModal');
+}
+
+function openUpdateRelease() {
+  closeModal('updateModal');
+  openExternal(app.latestUpdateUrl);
+}
+
+function openMoreApps() { openModal('moreAppsModal'); }
+
+async function openExternal(url) {
+  if (IS_DEMO) { window.open(url, '_blank', 'noopener'); return; }
+  try { await api('/api/open-url', { method: 'POST', body: JSON.stringify({ url }) }); } catch {}
+}
+
+// --- Interactive Spotlight + Curved-Arrow Speech-Bubble Guided Tutorial ---
+function startTour(index = 0) {
+  if (app.uiMode !== 'simple') setUiMode('simple');
+  app.tourIndex = Math.max(0, Math.min(TOUR_STEPS.length - 1, index));
+  document.getElementById('tourLayer').classList.add('open');
+  positionTourStep();
+}
+
+function stepTour(delta) {
+  const next = app.tourIndex + delta;
+  if (next < 0) return;
+  if (next >= TOUR_STEPS.length) {
+    endTour(true);
+    return;
+  }
+  app.tourIndex = next;
+  positionTourStep();
+}
+
+function endTour(markDone) {
+  app.tourIndex = -1;
+  document.getElementById('tourLayer').classList.remove('open');
+  if (markDone) localStorage.setItem('rs.tourDone.v1', '1');
+}
+
+function positionTourStep() {
+  if (app.tourIndex < 0) return;
+  const step = TOUR_STEPS[app.tourIndex];
+  const target = document.querySelector(step.target);
+  if (!target) return;
+
+  target.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+
+  const rect = target.getBoundingClientRect();
+  const pad = 8;
+  const rx = Math.max(6, rect.left - pad);
+  const ry = Math.max(6, rect.top - pad);
+  const rw = Math.min(window.innerWidth - rx - 6, rect.width + pad * 2);
+  const rh = Math.min(window.innerHeight - ry - 6, rect.height + pad * 2);
+
+  // Update SVG spotlight mask & glowing halo ring
+  const cutout = document.getElementById('tourCutout');
+  cutout.setAttribute('x', rx);
+  cutout.setAttribute('y', ry);
+  cutout.setAttribute('width', rw);
+  cutout.setAttribute('height', rh);
+
+  const ring = document.getElementById('tourRing');
+  ring.style.left = rx + 'px';
+  ring.style.top = ry + 'px';
+  ring.style.width = rw + 'px';
+  ring.style.height = rh + 'px';
+
+  // Populate bubble text & dots
+  document.getElementById('tourStepTag').textContent = `Step ${app.tourIndex + 1} of ${TOUR_STEPS.length}`;
+  document.getElementById('tourTitle').textContent = step.title;
+  document.getElementById('tourText').textContent = step.text;
+  document.getElementById('tourBackBtn').style.display = app.tourIndex === 0 ? 'none' : 'inline-flex';
+  document.getElementById('tourNextBtn').textContent = app.tourIndex === TOUR_STEPS.length - 1 ? 'Got it!' : 'Next';
+  document.getElementById('tourDots').innerHTML = TOUR_STEPS.map((_, i) =>
+    `<span class="tour-dot${i === app.tourIndex ? ' active' : ''}"></span>`
+  ).join('');
+
+  // Position speech bubble cleanly beside or below the highlighted control
+  const bubble = document.getElementById('tourBubble');
+  const bw = bubble.offsetWidth || 348;
+  const bh = bubble.offsetHeight || 200;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const gap = 46;
+
+  let bx, by, ax1, ay1, ax2, ay2, cx, cy;
+
+  if (rx + rw + gap + bw < vw - 16) {
+    // Place to the right of the left sidebar target
+    bx = rx + rw + gap;
+    by = Math.max(18, Math.min(vh - bh - 18, ry + (rh - bh) / 2));
+    ax1 = bx - 4;
+    ay1 = by + Math.min(bh - 34, Math.max(34, (ry + rh / 2) - by));
+    ax2 = rx + rw + 6;
+    ay2 = ry + rh / 2;
+    cx = (ax1 + ax2) / 2;
+    cy = Math.min(ay1, ay2) - 24;
+  } else if (ry + rh + gap + bh < vh - 16) {
+    // Place below target (e.g. top-right Mode Switcher)
+    bx = Math.max(18, Math.min(vw - bw - 18, rx + rw - bw));
+    by = ry + rh + gap;
+    ax1 = bx + bw * 0.68;
+    ay1 = by - 4;
+    ax2 = rx + rw * 0.5;
+    ay2 = ry + rh + 6;
+    cx = Math.max(ax1, ax2) + 22;
+    cy = (ay1 + ay2) / 2;
+  } else {
+    // Fallback above target
+    bx = Math.max(18, Math.min(vw - bw - 18, rx));
+    by = Math.max(18, ry - bh - gap);
+    ax1 = bx + bw * 0.45;
+    ay1 = by + bh + 4;
+    ax2 = rx + rw * 0.5;
+    ay2 = ry - 6;
+    cx = ax1 - 22;
+    cy = (ay1 + ay2) / 2;
+  }
+
+  bubble.style.left = bx + 'px';
+  bubble.style.top = by + 'px';
+
+  document.getElementById('tourArrowPath').setAttribute('d', `M ${ax1} ${ay1} Q ${cx} ${cy} ${ax2} ${ay2}`);
+}
+
+window.addEventListener('resize', () => {
+  if (app.tourIndex >= 0) positionTourStep();
+});
+
+window.addEventListener('keydown', (e) => {
+  if (app.tourIndex >= 0) {
+    if (e.key === 'Escape') { e.preventDefault(); endTour(true); }
+    else if (e.key === 'ArrowRight' || e.key === 'Enter') { e.preventDefault(); stepTour(1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); stepTour(-1); }
+    return;
+  }
+  if (e.ctrlKey && (e.key === '=' || e.key === '+')) { e.preventDefault(); adjustZoom(0.08); }
+  else if (e.ctrlKey && e.key === '-') { e.preventDefault(); adjustZoom(-0.08); }
+  else if (e.ctrlKey && e.key === '0') { e.preventDefault(); resetZoom(); }
+});
+
+// --- Theme & Zoom ---
+function toggleTheme() {
+  applyTheme(app.theme === 'dark' ? 'light' : 'dark');
+}
+
+function applyTheme(t) {
+  app.theme = t === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', app.theme);
+  localStorage.setItem('rs.theme', app.theme);
+}
+
+function adjustZoom(delta) {
+  applyZoom(Math.max(0.85, Math.min(1.40, app.fontScale + delta)));
+}
+
+function resetZoom() { applyZoom(1.0); }
+
+function applyZoom(scale) {
+  app.fontScale = Number(scale.toFixed(2));
+  document.documentElement.style.setProperty('--font-scale', String(app.fontScale));
+  localStorage.setItem('rs.fontScale', String(app.fontScale));
+}
+
+// --- Utilities ---
+function showBanner(text, isError) {
+  const el = document.getElementById('topBanner');
+  el.className = 'banner' + (isError ? ' error' : '');
+  document.getElementById('topBannerText').textContent = text;
+  el.style.display = 'flex';
+}
+function hideBanner() { document.getElementById('topBanner').style.display = 'none'; }
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+async function copyText(text, msg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showBanner(msg || 'Copied!', false);
+  } catch {
+    showBanner('Could not access clipboard.', true);
+  }
+}
+
+function verdictColor(v) {
+  return {
+    Excellent: 'var(--v-excellent)',
+    Good: 'var(--v-good)',
+    Usable: 'var(--v-usable)',
+    Poor: 'var(--v-poor)',
+    Failed: 'var(--v-failed)'
+  }[v] || 'var(--ink-muted)';
+}
+
+function verdictBadge(v) {
+  const c = verdictColor(v);
+  return `<span class="verdict-pill" style="color:${c};background:color-mix(in srgb, ${c} 16%, transparent);border:1px solid color-mix(in srgb, ${c} 42%, transparent)">${esc(v)}</span>`;
+}
+
+function plainReason(r) {
+  if (r.pingMs == null) return 'Connected, but no latency measurement came back.';
+  const p = Math.round(r.pingMs);
+  if (r.verdict === 'Excellent') return `Connected quickly and answers in ${p} ms — about as good as a route from here gets.`;
+  if (r.verdict === 'Good') return `Connected smoothly and answers in ${p} ms. Comfortable for browsing and calls.`;
+  if (r.verdict === 'Usable') return `Works reliably at ${p} ms. Fine for browsing and messages.`;
+  if (r.verdict === 'Poor') return `Connected at ${p} ms, which may feel sluggish.`;
+  return 'Did not come back with usable traffic.';
+}
+
+function buildUseInstructions(t) {
+  const prov = (t.provider || '').toLowerCase();
+  const place = t.location.city ? `${t.location.city}, ${t.location.country}` : t.location.country;
+  if (prov === 'surfshark') {
+    return `Open Surfshark, choose ${place}, and set Protocol to ${t.proto.toUpperCase()} in Settings -> VPN Settings.`;
+  }
+  const name = prov === 'windscribe' ? 'Windscribe' : 'ExpressVPN';
+  let line = `In ${name}, connect to "${t.identifier}".`;
+  if (t.port) line += ` Set protocol to ${t.proto.toUpperCase()} on port ${t.port}.`;
+  else line += ` Set protocol to ${t.proto.toUpperCase()}.`;
+  return line;
+}
+
+function fmtSec(v) { return v == null ? '—' : v.toFixed(1) + ' s'; }
+function fmtMs(v) { return v == null ? '—' : Math.round(v) + ' ms'; }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function jsStr(s) { return esc(JSON.stringify(String(s ?? ''))); }
+
+// --- Local Visual Preview / Demo Mode (for macOS visual testing only) ---
+let demoSnap = { isRunning: false, phase: 'Idle', plainPhase: 'Getting ready', completedCount: 0, totalCount: 0, activity: '', results: [] };
+async function demoApi(path, opts) {
+  const sampleLocs = [
+    { id: 'tr-ist.prod.surfshark.com', city: 'Istanbul', node: 'tr-ist.prod.surfshark.com', country: 'Turkey', countryCode: 'TR', continent: 'Europe', isPremium: false },
+    { id: 'ae-dub.prod.surfshark.com', city: 'Dubai', node: 'ae-dub.prod.surfshark.com', country: 'United Arab Emirates', countryCode: 'AE', continent: 'Asia', isPremium: false },
+    { id: 'am-evn.prod.surfshark.com', city: 'Yerevan', node: 'am-evn.prod.surfshark.com', country: 'Armenia', countryCode: 'AM', continent: 'Europe', isPremium: false },
+    { id: 'ge-tbs.prod.surfshark.com', city: 'Tbilisi', node: 'ge-tbs.prod.surfshark.com', country: 'Georgia', countryCode: 'GE', continent: 'Europe', isPremium: false },
+    { id: 'de-fra.prod.surfshark.com', city: 'Frankfurt', node: 'de-fra.prod.surfshark.com', country: 'Germany', countryCode: 'DE', continent: 'Europe', isPremium: false },
+    { id: 'nl-ams.prod.surfshark.com', city: 'Amsterdam', node: 'nl-ams.prod.surfshark.com', country: 'Netherlands', countryCode: 'NL', continent: 'Europe', isPremium: false },
+    { id: 'fr-par.prod.surfshark.com', city: 'Paris', node: 'fr-par.prod.surfshark.com', country: 'France', countryCode: 'FR', continent: 'Europe', isPremium: false },
+    { id: 'gb-lon.prod.surfshark.com', city: 'London', node: 'gb-lon.prod.surfshark.com', country: 'United Kingdom', countryCode: 'GB', continent: 'Europe', isPremium: false },
+    { id: 'us-nyc.prod.surfshark.com', city: 'New York', node: 'us-nyc.prod.surfshark.com', country: 'United States', countryCode: 'US', continent: 'Americas', isPremium: false }
+  ];
+  const sampleProtos = [
+    { id: 'openvpntcp', title: 'OpenVPN TCP (1443/443)', note: 'Direct TCP handshake reachability on port 1443/443.', ports: [] },
+    { id: 'wireguard', title: 'WireGuard', note: 'Direct reachability and live ping/jitter without touching active VPN.', ports: [] },
+    { id: 'openvpnudp', title: 'OpenVPN UDP (1194)', note: 'DNS + native ICMP latency and packet loss.', ports: [] }
+  ];
+  if (path === '/api/bootstrap') {
+    return {
+      version: '0.4.0',
+      providers: {
+        detectedCount: 2,
+        activeVpn: 'Surfshark',
+        statuses: {
+          surfshark: { installed: true, loggedIn: true, isDrivable: true, tunnel: 'Connected', appVersion: '5.12.0', detail: 'Connected · Direct check' },
+          windscribe: { installed: true, loggedIn: true, isDrivable: true, tunnel: 'Disconnected', appVersion: '2.25.8', detail: 'Ready' },
+          expressvpn: { installed: false, loggedIn: false, isDrivable: false, tunnel: 'Unknown', detail: 'Not installed' }
+        }
+      },
+      defaultProvider: { provider: 'surfshark', managesSystemTunnel: false, supportsPorts: false, locations: sampleLocs, protocols: sampleProtos },
+      snapshot: demoSnap
+    };
+  }
+  if (path === '/api/sweep/start') {
+    demoSnap = {
+      isRunning: false, phase: 'Idle', plainPhase: 'Finished', completedCount: 3, totalCount: 3, activity: 'Finished',
+      results: [
+        { id: '1', target: { provider: 'Surfshark', location: sampleLocs[0], identifier: 'tr-ist.prod.surfshark.com', proto: 'openvpntcp', port: null, routeLabel: 'openvpntcp', displayLabel: 'Istanbul · OPENVPNTCP' }, connectSeconds: 0.14, pingMs: 52, jitterMs: 3.1, packetLoss: 0, fetchSeconds: 0.14, fetchSucceeded: true, exitIp: '185.107.56.12', exitCountry: 'TR', verdict: 'Excellent', score: 30.3 },
+        { id: '2', target: { provider: 'Surfshark', location: sampleLocs[4], identifier: 'de-fra.prod.surfshark.com', proto: 'openvpntcp', port: null, routeLabel: 'openvpntcp', displayLabel: 'Frankfurt · OPENVPNTCP' }, connectSeconds: 0.21, pingMs: 96, jitterMs: 4.8, packetLoss: 0, fetchSeconds: 0.21, fetchSucceeded: true, exitIp: '194.36.25.44', exitCountry: 'DE', verdict: 'Good', score: 54.5 },
+        { id: '3', target: { provider: 'Surfshark', location: sampleLocs[1], identifier: 'ae-dub.prod.surfshark.com', proto: 'openvpntcp', port: null, routeLabel: 'openvpntcp', displayLabel: 'Dubai · OPENVPNTCP' }, connectSeconds: null, pingMs: null, jitterMs: null, packetLoss: 1, fetchSeconds: null, fetchSucceeded: false, failureReason: 'TCP ports 1443/443 unreachable or filtered', verdict: 'Failed', score: 1e9 }
+      ]
+    };
+    return { ok: true, snapshot: demoSnap };
+  }
+  if (path === '/api/sweep/status') return demoSnap;
+  if (path === '/api/sweep/clear') { demoSnap.results = []; demoSnap.completedCount = 0; demoSnap.totalCount = 0; return { ok: true, snapshot: demoSnap }; }
+  if (path === '/api/update') return { updateAvailable: false, currentVersion: '0.4.0', latestVersion: '0.4.0', summary: 'You are running the latest version (v0.4.0).' };
+  return { ok: true, locations: sampleLocs, protocols: sampleProtos, status: { installed: true, loggedIn: true, isDrivable: true } };
+}
+
+boot();
+</script>
+</body>
+</html>

@@ -205,13 +205,12 @@ enum TunnelState: String, Sendable {
     static func parse(_ raw: String) -> TunnelState {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if s.isEmpty { return .unknown }
-        if s.contains("disconnect") && !s.contains("ing") { return .disconnected }
+        if s.contains("disconnecting") { return .disconnecting }
+        if s.contains("disconnect") { return .disconnected }
         if s.contains("reconnect") || s.contains("connecting") || s == "interrupted" {
             return .connecting
         }
-        if s.contains("disconnect") { return .disconnecting }
         if s.contains("connected") { return .connected }
-        if s.contains("disconnected") { return .disconnected }
         return .unknown
     }
 }

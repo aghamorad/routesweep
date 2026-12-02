@@ -5,6 +5,12 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.colorScheme) private var colorScheme
+    @State private var tourStep: Int? = nil
+    @State private var pendingUpdate: UpdateInfo? = nil
+    @State private var showUpdateAlert = false
+    @State private var showMoreApps = false
+
+    private static let tourDoneKey = "routesweep.tourDone.v1"
 
     var body: some View {
         RouteGlassGroup(spacing: 14) {
@@ -70,7 +76,34 @@ struct ContentView: View {
         .ignoresSafeArea(.all, edges: .top)
         .background(Color.clear)
         .frame(minWidth: 1020, minHeight: 740)
-        .task { await state.loadIfNeeded() }
+        .overlayPreferenceValue(TourTargetPreferenceKey.self) { anchors in
+            GuidedTourOverlay(anchors: anchors, stepIndex: $tourStep) {
+                UserDefaults.standard.set(true, forKey: Self.tourDoneKey)
+            }
+        }
+        .alert("A new update is ready", isPresented: $showUpdateAlert, presenting: pendingUpdate) { info in
+            Button("Later", role: .cancel) {}
+            Button("Update Now") {
+                NSWorkspace.shared.open(info.releaseURL)
+            }
+        } message: { info in
+            Text("RouteSweep v\(info.latestVersion) is available (\(info.summary)). Clicking Update Now opens the official download page.")
+        }
+        .task {
+            await state.loadIfNeeded()
+            if !UserDefaults.standard.bool(forKey: Self.tourDoneKey) {
+                state.uiMode = .simple
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                withAnimation(.easeOut(duration: 0.2)) {
+                    tourStep = 0
+                }
+            }
+            let info = await UpdateChecker.check()
+            if info.updateAvailable {
+                pendingUpdate = info
+                showUpdateAlert = true
+            }
+        }
     }
 
     // MARK: - Integrated Liquid Glass Header
@@ -94,6 +127,27 @@ struct ContentView: View {
                 runningChip
             }
 
+            Button {
+                state.uiMode = .simple
+                withAnimation(.easeOut(duration: 0.2)) {
+                    tourStep = 0
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "safari")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Guide")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Theme.accent.opacity(0.14)))
+                .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.45), lineWidth: 0.7))
+            }
+            .buttonStyle(.plain)
+            .help("Take the 30-second interactive guide")
+
             Picker("", selection: $state.uiMode) {
                 ForEach(UIMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -102,6 +156,7 @@ struct ContentView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 164)
+            .tourTarget(.mode)
             .help("Simple picks the settings for you and explains the result. "
                   + "Advanced exposes every control.")
 
@@ -226,6 +281,18 @@ struct ContentView: View {
 
             Spacer(minLength: 4)
 
+            Button("More Apps") {
+                showMoreApps.toggle()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .popover(isPresented: $showMoreApps, arrowEdge: .top) {
+                moreAppsPopover
+            }
+
+            Text("·").foregroundStyle(.tertiary)
+
             HStack(spacing: 5) {
                 BrandMark(size: 12)
                     .opacity(0.9)
@@ -236,6 +303,38 @@ struct ContentView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    private var moreAppsPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("More Apps by Morad")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+            moreAppLink("Housekeeper (macOS)", subtitle: "Safe Mac cleaner, uninstaller & VPN toolkit", url: "https://github.com/aghamorad/Housekeeper")
+            moreAppLink("Housekeeper for Windows", subtitle: "Safe quarantine cleaner, Clean VPN & DNS helper", url: "https://github.com/aghamorad/Housekeeper-Windows")
+            moreAppLink("Bookbind", subtitle: "Combine loose audio tracks into chaptered M4B audiobooks", url: "https://github.com/aghamorad/bookbind")
+            moreAppLink("Virastar", subtitle: "Persian writing, voice dictation & editing studio", url: "https://github.com/aghamorad/virastar")
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    private func moreAppLink(_ title: String, subtitle: String, url: String) -> some View {
+        Button {
+            if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+            showMoreApps = false
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.primary)
+                    Text(subtitle).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.accent)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+        }
+        .buttonStyle(.plain)
     }
 
     private var statusSummary: String {
