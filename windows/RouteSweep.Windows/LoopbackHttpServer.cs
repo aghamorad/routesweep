@@ -75,21 +75,53 @@ internal sealed class LoopbackHttpServer : IDisposable
                 if (req is null) return;
 
                 HttpResponsePayload resp;
-                try
+                if (!IsTrustedLoopbackRequest(req))
                 {
-                    resp = await _handler(req).ConfigureAwait(false);
+                    var blocked = Encoding.UTF8.GetBytes("{\"error\":\"Cross-site or non-loopback request blocked.\"}");
+                    resp = new HttpResponsePayload(403, "application/json; charset=utf-8", blocked);
                 }
-                catch (Exception ex)
+                else
                 {
-                    var errBytes = Encoding.UTF8.GetBytes(
-                        System.Text.Json.JsonSerializer.Serialize(new { error = ex.Message }));
-                    resp = new HttpResponsePayload(500, "application/json; charset=utf-8", errBytes);
+                    try
+                    {
+                        resp = await _handler(req).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        var errBytes = Encoding.UTF8.GetBytes(
+                            System.Text.Json.JsonSerializer.Serialize(new { error = ex.Message }));
+                        resp = new HttpResponsePayload(500, "application/json; charset=utf-8", errBytes);
+                    }
                 }
 
                 await WriteResponseAsync(stream, resp, ct).ConfigureAwait(false);
             }
             catch { }
         }
+    }
+
+    private static bool IsTrustedLoopbackRequest(HttpRequestContext req)
+    {
+        if (req.Headers.TryGetValue("Host", out var hostRaw))
+        {
+            var host = hostRaw.Split(':')[0].Trim().ToLowerInvariant();
+            if (host is not ("127.0.0.1" or "localhost" or "[::1]")) return false;
+        }
+        if (req.Method == "POST")
+        {
+            if (req.Headers.TryGetValue("Sec-Fetch-Site", out var sfs) &&
+                sfs.Equals("cross-site", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (req.Headers.TryGetValue("Origin", out var origin) &&
+                !string.IsNullOrWhiteSpace(origin) &&
+                !origin.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+                var ohost = uri.Host.ToLowerInvariant();
+                if (ohost is not ("127.0.0.1" or "localhost" or "::1")) return false;
+            }
+        }
+        return true;
     }
 
     private static async Task<HttpRequestContext?> ReadRequestAsync(NetworkStream stream, CancellationToken ct)

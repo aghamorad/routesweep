@@ -128,12 +128,17 @@ enum UpdateChecker {
         }
         try FileManager.default.moveItem(at: tmpFile, to: zipURL)
 
-        if let sumsURL = info.checksumsURL,
-           let (sumData, _) = try? await URLSession.shared.data(from: sumsURL),
-           let sumText = String(data: sumData, encoding: .utf8),
-           let expected = parseExpectedSha256(sumText, assetName: assetName) {
+        if let sumsURL = info.checksumsURL {
+            guard let (sumData, sumResp) = try? await URLSession.shared.data(from: sumsURL),
+                  let sumHTTP = sumResp as? HTTPURLResponse, (200..<300).contains(sumHTTP.statusCode),
+                  let sumText = String(data: sumData, encoding: .utf8),
+                  let expected = parseExpectedSha256(sumText, assetName: assetName) else {
+                try? FileManager.default.removeItem(at: stageDir)
+                throw SelfUpdateError.checksumMismatch
+            }
             let actual = try sha256Hex(of: zipURL)
             guard actual.lowercased() == expected.lowercased() else {
+                try? FileManager.default.removeItem(at: stageDir)
                 throw SelfUpdateError.checksumMismatch
             }
         }

@@ -162,21 +162,16 @@ public static class UpdateChecker
                 await netStream.CopyToAsync(fileStream, ct).ConfigureAwait(false);
             }
 
-            // Verify SHA-256 checksum against release SHA256SUMS.txt if available.
+            // Verify SHA-256 checksum against release SHA256SUMS.txt (fail-closed when published).
             if (!string.IsNullOrWhiteSpace(check.ChecksumsUrl))
             {
-                try
-                {
-                    var sums = await http.GetStringAsync(check.ChecksumsUrl, ct).ConfigureAwait(false);
-                    var expected = ParseExpectedSha256(sums, check.AssetName);
-                    if (expected is not null)
-                    {
-                        var actual = ComputeFileSha256(zipPath);
-                        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                            return new UpdateInstallResult(false, false, "Downloaded update failed SHA-256 verification and was discarded.", check.ReleaseUrl);
-                    }
-                }
-                catch { }
+                var sums = await http.GetStringAsync(check.ChecksumsUrl, ct).ConfigureAwait(false);
+                var expected = ParseExpectedSha256(sums, check.AssetName);
+                if (expected is null)
+                    return new UpdateInstallResult(false, false, "Could not verify SHA-256 checksum from release; update aborted safely.", check.ReleaseUrl);
+                var actual = ComputeFileSha256(zipPath);
+                if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                    return new UpdateInstallResult(false, false, "Downloaded update failed SHA-256 verification and was discarded.", check.ReleaseUrl);
             }
 
             ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
