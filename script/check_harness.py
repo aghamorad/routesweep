@@ -161,6 +161,34 @@ def check_invariants() -> None:
     else:
         ok("macOS UI attribution and RANT privacy invariants verified")
 
+    # Route Sweep Advanced-mode & narrow-window regressions (failure 006):
+    # Advanced used to stay grouped by city, the datacenter rows all said
+    # "node" instead of the machine name, and the header squeezed or clipped.
+    mac_state = read_text("RouteSweep/Sources/AppState.swift")
+    mac_components = read_text("RouteSweep/Sources/UI/Components.swift")
+    mac_config = read_text("RouteSweep/Sources/UI/ConfigPanel.swift")
+    mac_ui = read_text("RouteSweep/Sources/UI/ContentView.swift")
+    if "enum RouteSelectionPolicy" not in mac_state or "enterAdvancedMode" not in mac_state:
+        fail("macOS AppState missing RouteSelectionPolicy / enterAdvancedMode (Advanced datacenter selection)")
+    else:
+        ok("macOS Advanced opens on individual datacenters with RouteSelectionPolicy")
+    if "row.representative.node)" not in mac_components.split("private var subtitle: String")[-1]:
+        fail("macOS LocationRowView datacenter subtitle must show the node machine name, not the literal word 'node'")
+    else:
+        ok("macOS datacenter rows show their real node name")
+    if "FlowRow(spacing: 6)" not in mac_config or "First per country" not in mac_config:
+        fail("macOS ConfigPanel selection actions must wrap (FlowRow) and offer 'First per country'")
+    else:
+        ok("macOS ConfigPanel selection actions wrap instead of squeezing")
+    if "proxy.size.width < 1000" not in mac_ui or "integratedHeader(isCompact:" not in mac_ui:
+        fail("macOS ContentView must adapt panel width and header actions below 1000pt")
+    else:
+        ok("macOS ContentView responsive panel/header verified")
+    if "function enterAdvancedMode()" not in html or "@media (max-width: 1120px)" not in html:
+        fail("Windows UI missing Advanced datacenter transition or narrow-window CSS")
+    else:
+        ok("Windows Advanced datacenter transition + narrow-window CSS verified")
+
 
 def check_docs_and_failures() -> None:
     readme = read_text("README.md")

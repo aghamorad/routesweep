@@ -270,7 +270,14 @@ struct DetectedClientsPicker: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        HStack(spacing: 6) {
+        // An adaptive two-up grid instead of one squeezed row: a narrower
+        // window keeps "Windscribe" and "ExpressVPN" readable instead of
+        // truncating them to "Windscri…" and "Express…".
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 118), spacing: 6, alignment: .leading)],
+            alignment: .leading,
+            spacing: 6
+        ) {
             ForEach(ProviderKind.allCases) { kind in
                 let st = state.providerStatuses[kind]
                 let isSelected = state.providerKind == kind

@@ -1,3 +1,10 @@
+## 0.4.2
+
+- **Advanced opens on individual datacenters (macOS & Windows):** switching from Simple to Advanced now shows every server separately and keeps the exact one-server-per-city picks instead of dropping them. Manual City / Every datacenter toggles translate the selection (city→all members, datacenter→cities) rather than clearing it.
+- **Real node names on datacenter rows (macOS):** the row subtitle now shows the actual machine hostname (e.g. `de-fra-st003.prod.surfshark.com`) instead of the literal word "node", with a full-label tooltip, hover feedback and 36pt hit height.
+- **Responsive layout (macOS & Windows):** macOS adapts the control panel (300–354pt) and header below 1000pt (Guide becomes an icon capsule, window minimum 900×700); selection actions wrap with FlowRow and gain "First per country" / "Only picked" / "Clear picks". Windows adds a 1120px compact sidebar breakpoint.
+- **Regression guards:** `docs/failures/006-route-sweep-advanced-list-and-responsive.md` and new `script/check_harness.py` invariants.
+
 # Changelog
 
 ## 0.4.1

@@ -82,6 +82,38 @@ struct LocationRow: Identifiable, Hashable {
     var flag: String? { representative.flag }
 }
 
+/// How location picks survive a change of granularity or interface mode.
+/// Pure so the rule can be checked by `script/check_harness.py` and reused by
+/// both list layouts.
+enum RouteSelectionPolicy {
+    static func cityKey(_ location: VPNLocation) -> String {
+        "\(location.countryCode)|\(location.city)"
+    }
+
+    static func representativeDatacenterID(forCityKey key: String,
+                                            locations: [VPNLocation]) -> String? {
+        locations
+            .filter { cityKey($0) == key }
+            .sorted { ($0.country, $0.city, $0.node) < ($1.country, $1.city, $1.node) }
+            .first?.id
+    }
+
+    static func representativeDatacenterIDs(forCityKeys keys: Set<String>,
+                                             locations: [VPNLocation]) -> Set<String> {
+        Set(keys.compactMap { representativeDatacenterID(forCityKey: $0, locations: locations) })
+    }
+
+    static func allDatacenterIDs(forCityKeys keys: Set<String>,
+                                 locations: [VPNLocation]) -> Set<String> {
+        Set(locations.filter { keys.contains(cityKey($0)) }.map(\.id))
+    }
+
+    static func cityKeys(forDatacenterIDs ids: Set<String>,
+                         locations: [VPNLocation]) -> Set<String> {
+        Set(locations.filter { ids.contains($0.id) }.map(cityKey))
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
 
@@ -120,10 +152,11 @@ final class AppState: ObservableObject {
     @Published var granularity: Granularity = .city {
         didSet {
             guard granularity != oldValue else { return }
-            // Selection keys are not comparable across granularities.
-            selectedKeys.removeAll()
+            translateSelection(from: oldValue, to: granularity)
         }
     }
+
+    private var suppressGranularityTranslation = false
 
     // MARK: Protocols
 
@@ -148,7 +181,37 @@ final class AppState: ObservableObject {
         didSet {
             guard uiMode != oldValue else { return }
             UserDefaults.standard.set(uiMode.rawValue, forKey: uiModeDefaultsKey)
-            prepareSimpleMode()
+            if uiMode == .advanced {
+                enterAdvancedMode()
+            } else {
+                prepareSimpleMode()
+            }
+        }
+    }
+
+    /// Advanced is where individual datacenters are chosen. Open it on the
+    /// datacenter list while keeping the exact route that was already picked
+    /// (one representative per city) instead of dropping the selection.
+    private func enterAdvancedMode() {
+        guard granularity == .city else { return }
+        let mapped = RouteSelectionPolicy.representativeDatacenterIDs(
+            forCityKeys: selectedKeys, locations: locations)
+        suppressGranularityTranslation = true
+        granularity = .datacenter
+        suppressGranularityTranslation = false
+        if !selectedKeys.isEmpty { selectedKeys = mapped }
+    }
+
+    private func translateSelection(from oldGranularity: Granularity, to newGranularity: Granularity) {
+        guard !suppressGranularityTranslation else { return }
+        let oldKeys = selectedKeys
+        guard !oldKeys.isEmpty else { return }
+        if oldGranularity == .city && newGranularity == .datacenter {
+            selectedKeys = RouteSelectionPolicy.allDatacenterIDs(
+                forCityKeys: oldKeys, locations: locations)
+        } else if oldGranularity == .datacenter && newGranularity == .city {
+            selectedKeys = RouteSelectionPolicy.cityKeys(
+                forDatacenterIDs: oldKeys, locations: locations)
         }
     }
 
@@ -198,6 +261,13 @@ final class AppState: ObservableObject {
     func loadIfNeeded() async {
         guard !hasLoaded else { return }
         hasLoaded = true
+        // A reopened Advanced window must start on the datacenter list, not
+        // the city-grouped default it was saved over.
+        if uiMode == .advanced, granularity == .city {
+            suppressGranularityTranslation = true
+            granularity = .datacenter
+            suppressGranularityTranslation = false
+        }
         await refreshAll()
     }
 
@@ -408,6 +478,15 @@ final class AppState: ObservableObject {
 
     func selectAllVisible() {
         selectedKeys.formUnion(rows.map(\.id))
+    }
+
+    /// One representative datacenter per visible country — handy when a country
+    /// list is long and a full per-datacenter sweep would take too long.
+    func selectOnePerVisibleCountry() {
+        var seen = Set<String>()
+        for row in rows where seen.insert(row.country).inserted {
+            selectedKeys.insert(row.id)
+        }
     }
 
     func select(country: String) {

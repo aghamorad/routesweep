@@ -17,6 +17,8 @@ See `HANDOFF.md` for current session state and `docs/PRODUCT.md` / `docs/DESIGN.
 5. **Attribution & Privacy:** Keep `"Made by Morad"` visible in both macOS and Windows UIs. Keep `"More Apps by Morad"` strictly limited to public repos (never link `RANT`).
 6. **Zero idle drain:** No polling timers or background daemons while idle.
 
+6. **Advanced mode shows datacenters.** Opening Advanced must select `.datacenter` granularity and keep one representative per picked city (`RouteSelectionPolicy`); never clear or silently expand picks. Datacenter rows must show the real node name. Never nest the location list in a collapsing inner scroll view, and never let header buttons clip their labels — adapt to icon-only capsules (see `docs/failures/006-route-sweep-advanced-list-and-responsive.md`).
+
 ## Verification Commands (Run Before Finishing)
 
 ```bash

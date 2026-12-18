@@ -13,16 +13,21 @@ struct ContentView: View {
     private static let tourDoneKey = "routesweep.tourDone.v1"
 
     var body: some View {
-        RouteGlassGroup(spacing: 14) {
-            HStack(spacing: 14) {
-                Group {
-                    if state.uiMode == .simple {
-                        SimplePanel()
-                    } else {
-                        ConfigPanel()
+        GeometryReader { proxy in
+            let isCompact = proxy.size.width < 1000
+            let panelWidth = isCompact
+                ? 300
+                : min(Theme.panelWidth, max(300, proxy.size.width * 0.32))
+            RouteGlassGroup(spacing: 14) {
+                HStack(spacing: 14) {
+                    Group {
+                        if state.uiMode == .simple {
+                            SimplePanel()
+                        } else {
+                            ConfigPanel()
+                        }
                     }
-                }
-                .frame(width: Theme.panelWidth)
+                    .frame(width: panelWidth)
                 .background {
                     RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
                         .fill(Theme.windowGround(colorScheme))
@@ -37,7 +42,7 @@ struct ContentView: View {
                 )
 
                 VStack(spacing: 0) {
-                    integratedHeader
+                    integratedHeader(isCompact: isCompact)
                     Divider().opacity(0.35)
 
                     if let banner = state.banner {
@@ -57,7 +62,7 @@ struct ContentView: View {
                     Divider().opacity(0.35)
                     statusBar
                 }
-                .frame(minWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: isCompact ? 0 : 520, maxWidth: .infinity, maxHeight: .infinity)
                 .background {
                     RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
                         .fill(Theme.stageSurface(colorScheme))
@@ -71,11 +76,12 @@ struct ContentView: View {
                         .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.35), lineWidth: 0.75)
                 )
             }
-            .padding(6)
+                .padding(6)
+            }
         }
         .ignoresSafeArea(.all, edges: .top)
         .background(Color.clear)
-        .frame(minWidth: 1020, minHeight: 740)
+        .frame(minWidth: 900, minHeight: 700)
         .overlayPreferenceValue(TourTargetPreferenceKey.self) { anchors in
             GuidedTourOverlay(anchors: anchors, stepIndex: $tourStep) {
                 UserDefaults.standard.set(true, forKey: Self.tourDoneKey)
@@ -115,18 +121,23 @@ struct ContentView: View {
 
     // MARK: - Integrated Liquid Glass Header
 
-    private var integratedHeader: some View {
+    private func integratedHeader(isCompact: Bool) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(state.providerKind.displayName)
                     .font(.system(size: 14, weight: .bold, design: .rounded))
-                Text(state.providerManagesSystemTunnel
-                     ? "Find the VPN route that carries real traffic"
-                     : "Direct cluster check · active VPN untouched")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if !isCompact {
+                    Text(state.providerManagesSystemTunnel
+                         ? "Find the VPN route that carries real traffic"
+                         : "Direct cluster check · active VPN untouched")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
+            .help(state.providerManagesSystemTunnel
+                  ? "Find the VPN route that carries real traffic"
+                  : "Direct cluster check · active VPN untouched")
 
             Spacer(minLength: 8)
 
@@ -143,12 +154,14 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "safari")
                         .font(.system(size: 11, weight: .semibold))
-                    Text("Guide")
-                        .font(.system(size: 11, weight: .semibold))
+                    if !isCompact {
+                        Text("Guide")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
                 }
                 .foregroundStyle(Theme.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.horizontal, isCompact ? 8 : 10)
+                .frame(minWidth: 28, minHeight: 28)
                 .background(Capsule().fill(Theme.accent.opacity(0.14)))
                 .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.45), lineWidth: 0.7))
             }
@@ -162,7 +175,7 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 164)
+            .frame(width: isCompact ? 146 : 164)
             .tourTarget(.mode)
             .help("Simple picks the settings for you and explains the result. "
                   + "Advanced exposes every control.")

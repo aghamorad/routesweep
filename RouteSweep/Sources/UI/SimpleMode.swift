@@ -100,7 +100,7 @@ struct SimplePanel: View {
                 "Two or three countries is plenty — every one you add makes the sweep longer."
             )
 
-            HStack(spacing: 6) {
+            FlowRow(spacing: 6) {
                 Button("Nearby") { pick(SimplePanel.nearbyCountries) }
                 Button("Popular") { pick(SimplePanel.popularCountries) }
                 Button("Clear") { state.simpleCountries.removeAll() }

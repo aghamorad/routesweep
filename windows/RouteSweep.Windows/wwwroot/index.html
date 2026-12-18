@@ -1041,6 +1041,11 @@
   }
 
   /* Responsive Narrow / Small Screen Support */
+  @media (max-width: 1120px) {
+    .sheet-left { width: 320px; flex: 0 0 320px; }
+    .pill-btn { padding-left: 10px; padding-right: 10px; }
+    .seg button { padding-left: 9px; padding-right: 9px; }
+  }
   @media (max-width: 880px) {
     body { overflow-y: auto; overflow-x: hidden; height: auto; }
     .shell { flex-direction: column; height: auto; min-height: 100dvh; max-width: 100%; overflow-x: hidden; }
@@ -1417,7 +1422,7 @@ const DEPTH_BLURBS = {
 };
 
 const app = {
-  version: '0.4.0',
+  version: '0.4.2',
   provider: 'surfshark',
   uiMode: localStorage.getItem('rs.uiMode') || 'simple',
   simpleDepth: 'quick',
@@ -1505,7 +1510,7 @@ async function boot() {
 
   try {
     const data = await api('/api/bootstrap');
-    app.version = data.version || '0.4.0';
+    app.version = data.version || '0.4.2';
     document.getElementById('appVersionLabel').textContent = 'v' + app.version;
 
     applyProviderStatuses(data.providers);
@@ -1625,6 +1630,25 @@ function applyUiMode(mode, persist) {
   document.getElementById('step3Head').style.display = app.uiMode === 'simple' ? 'flex' : 'none';
 
   if (app.uiMode === 'simple') applySimplePreset();
+  else if (app.uiMode === 'advanced') enterAdvancedMode();
+}
+
+// Advanced is where individual datacenters are chosen. Open it on the
+// datacenter list and keep the exact one server per city that was picked.
+function enterAdvancedMode() {
+  if (app.granularity === 'city') {
+    const stillWanted = new Set();
+    const chosenCity = new Set();
+    for (const loc of app.locations) {
+      const key = `${loc.countryCode}|${loc.city}`;
+      if (app.selectedKeys.has(key) && !chosenCity.has(key)) {
+        chosenCity.add(key);
+        stillWanted.add(loc.id);
+      }
+    }
+    app.granularity = 'datacenter';
+    app.selectedKeys = stillWanted;
+  }
 }
 
 function setSimpleDepth(depth) {
@@ -1703,8 +1727,21 @@ function clearSimpleCountries() {
 // --- Advanced Helpers ---
 function setGranularity(g) {
   if (app.granularity === g) return;
+  const old = app.granularity;
+  const oldKeys = new Set(app.selectedKeys);
+  const next = new Set();
+  if (old === 'city' && g === 'datacenter') {
+    // Manual toggle: expand each picked city to every datacenter inside it.
+    for (const loc of app.locations) {
+      if (oldKeys.has(`${loc.countryCode}|${loc.city}`)) next.add(loc.id);
+    }
+  } else if (old === 'datacenter' && g === 'city') {
+    for (const loc of app.locations) {
+      if (oldKeys.has(loc.id)) next.add(`${loc.countryCode}|${loc.city}`);
+    }
+  }
   app.granularity = g;
-  app.selectedKeys.clear();
+  app.selectedKeys = next;
   renderAll();
 }
 
@@ -2729,7 +2766,7 @@ async function demoApi(path, opts) {
   ];
   if (path === '/api/bootstrap') {
     return {
-      version: '0.4.0',
+      version: '0.4.2',
       providers: {
         detectedCount: 2,
         activeVpn: 'Surfshark',

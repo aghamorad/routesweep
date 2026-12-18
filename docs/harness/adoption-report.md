@@ -43,3 +43,17 @@ Date: `2026-12-02`
 1. **Physical Windows 10/11 Hardware Smoke Test (Manual Follow-Up):** Because this release was built and verified on macOS (`.NET 8` native cross-compilation + 18 Core tests + Chromium UI verification), the compiled `RouteSweep.exe` (`win-x64` / `win-arm64`) has **not** yet been double-clicked on a physical Windows 10 or Windows 11 PC with live Windows Windscribe/ExpressVPN CLIs installed. Before sending widely, do a 2-minute smoke test on one Windows PC (double-click `RouteSweep.exe`, verify SmartScreen bypass, step through the 5-step Guide, run one Surfshark Direct Check, and close the window cleanly).
 2. **GitHub Actions Auto-CI Activation (Optional):** The current `gh` OAuth token has scopes `repo, gist, read:org` (without `workflow`), so GitHub blocks pushes directly to `.github/workflows/`. The complete workflow is saved at `docs/ci/ci-and-release.yml`; to activate automated `windows-latest` CI runs on GitHub, run `gh auth refresh -h github.com -s workflow`, copy `docs/ci/ci-and-release.yml` to `.github/workflows/ci-and-release.yml`, and push.
 3. **Windows Authenticode Code Signing:** `RouteSweep.exe` is unsigned (no commercial EV code-signing certificate). First-time Windows users will see Windows Defender SmartScreen once and click **More info → Run anyway** (clearly documented in `README-Windows.txt` inside every zip).
+
+
+## 5. 2026-12-18 — v0.4.2 Route Sweep Advanced & Responsive Verification
+
+| Command | Result |
+| --- | --- |
+| `python3 script/check_harness.py` | **PASS** — `15 passed, 0 failed` (incl. new Advanced/node-name/FlowRow/responsive/Windows-transition checks) |
+| `bash script/typecheck.sh` | **PASS** — `RouteSweep type-check passed` |
+| `bash script/package_release.sh` | **PASS** — universal `RouteSweep-0.4.2-universal.zip` + arm64 zip built |
+| `bash script/package_windows.sh` | **PASS** — Core tests `20 passed, 0 failed`; `RouteSweep-0.4.2-Windows-x64.zip` + `arm64.zip`; SHA256SUMS refreshed |
+| `scan_ui_slop.py` on macOS sources and Windows HTML | **PASS** — `0 BAN, 0 WARN` |
+| Live screenshot verification | **PASS** — macOS 0.4.2 at 1100×828 and 949×768: Advanced opens on 177 individual datacenters with real node hostnames, header adapts (Guide icon capsule), client cards and action chips wrap without clipped labels |
+
+**Still manual:** physical Windows 10/11 smoke test of the 0.4.2 exe (cross-built on macOS); no live sweep was run on the user's active VPN.

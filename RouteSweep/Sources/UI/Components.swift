@@ -43,12 +43,13 @@ struct LocationRowView: View {
     let isSelected: Bool
     let granularity: Granularity
     let onToggle: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: onToggle) {
             HStack(spacing: 8) {
                 Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 12))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(isSelected ? Theme.accent : Color.secondary.opacity(0.6))
 
                 if let flag = row.flag {
@@ -80,23 +81,32 @@ struct LocationRowView: View {
                         .help("\(row.nodeCount) datacenters behind this city")
                 }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(minHeight: 36)
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isSelected ? Theme.accent.opacity(0.14) : Color.clear)
+                    .fill(isSelected ? Theme.accent.opacity(0.14)
+                          : (hovering ? Color.primary.opacity(0.055) : Color.clear))
             )
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(granularity == .datacenter && !row.representative.node.isEmpty
+              ? "\(row.representative.city) — \(row.representative.node)"
+              : "\(row.representative.city), \(row.representative.country)")
+        .accessibilityLabel(isSelected ? "Selected: \(row.representative.label)" : row.representative.label)
     }
 
     private var subtitle: String {
         switch granularity {
         case .datacenter:
+            // The node is the actual machine name. Showing the literal word
+            // "node" made every datacenter in a city look identical.
             return row.representative.node.isEmpty
                 ? row.representative.country
-                : "\(row.representative.country) · node"
+                : "\(row.representative.country) · \(row.representative.node)"
         case .city:
             return row.representative.country
         }

@@ -7,7 +7,17 @@
 - **Role:** Standalone macOS + Windows 10/11 VPN route benchmarker (Surfshark, Windscribe, ExpressVPN) with Simple & Advanced modes, first-launch interactive spotlight & curved-arrow guided tutorial, quiet self-update checker, and optional Markdown log export (`~/Documents/RouteSweep/route-log.md` / `%USERPROFILE%\Documents\RouteSweep\route-log.md`).
 - **Hard Rule:** Never disconnect or tamper with Morad's active VPN during testing or Surfshark sweeps.
 
-## Current State (2026-12-02) — `v0.4.0` (build `4`)
+## Current State (2026-12-18) — `v0.4.2` (build `5`)
+
+- **Route Sweep Advanced list & responsive layout (macOS + Windows):**
+  - Opening Advanced switches to individual datacenters and keeps exactly one representative per picked city (`RouteSelectionPolicy`); manual City/Every datacenter toggles translate the selection instead of clearing it.
+  - macOS `LocationRowView` now shows the real node hostname (was literally "node"), with hover feedback, 36pt hit height and full-label help.
+  - macOS `ContentView` adapts the control panel (300–354pt), header (Guide collapses to an icon capsule below 1000pt) and window minimum (900×700); `DetectedClientsPicker` wraps in an adaptive grid; selection actions use FlowRow ("Select all shown", "First per country", "Only picked", "Clear picks").
+  - Windows `index.html`: `enterAdvancedMode()` + selection-preserving `setGranularity()`, 1120px sidebar breakpoint.
+  - Verified: `script/check_harness.py` 15/15, `script/typecheck.sh` PASS, `RouteSweep.Core.Tests` 20/20, macOS universal `.app` rebuilt & installed (`/Applications/RouteSweep.app` 0.4.2), Windows x64/arm64 zips rebuilt in `Distribution/`, anti-slop scans 0 BAN/0 WARN, live screenshots inspected at 1100×828, 949×768 (Advanced datacenter list with node hostnames and adaptive header).
+  - Failure memory: `docs/failures/006-route-sweep-advanced-list-and-responsive.md`.
+
+## Previous State (2026-12-02) — `v0.4.0` (build `4`)
 - **RouteSweep for Windows (`windows/` — self-contained single-file `win-x64` & `win-arm64`):**
   - `RouteSweep.Core` (`net8.0`, zero NuGet packages): cross-platform engine, Surfshark direct cluster probe (`ManagesSystemTunnel => false`), Windscribe (`2.25.8+` schema-tolerant CLI), ExpressVPN (`14.3.1+` schema-tolerant CLI + ISO country matcher), locale-independent native `System.Net.NetworkInformation.Ping`, IPv4-only DNS + non-blocking TCP `1443`/`443` probes, `HttpClient` TLS fetch probe, RFC 4180 CSV exporter, Markdown `SweepLog`, and quiet GitHub `UpdateChecker`.
   - `RouteSweep.Windows` (`net8.0-windows`, WinForms + `LoopbackHttpServer` pure `TcpListener` on `127.0.0.1` — zero `http.sys` ACL or Admin UAC risk): single-instance Mutex + named-pipe wake-up, System Tray with custom multi-resolution `Resources/Icon.ico`, isolated Edge/Chrome/Brave App Mode shell with default-browser fallback, Hovering Two-Sheet Liquid Glass UI (`wwwroot/index.html`) with Dark/Light mode, `Ctrl+`/`Ctrl-` + `A-`/`A`/`A+` zoom, 2-letter glass country badges (avoiding broken Windows flag emojis), Active-VPN guard modal, Update Available pop-up, "More Apps by Morad" (no `RANT`), and **"Made by Morad"**.

@@ -3,6 +3,7 @@ import SwiftUI
 struct ConfigPanel: View {
     @EnvironmentObject var state: AppState
     @State private var showLiveTunnelWarning = false
+    @State private var showSelectedOnly = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -146,17 +147,27 @@ struct ConfigPanel: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .help("A city usually hides several datacenters, and they do not fail together")
+            .help(state.granularity == .city
+                  ? "Shows one server per city. Switch to Every datacenter to pick each machine separately."
+                  : "Shows every server separately so you can pick individual machines.")
 
-            Hint("Start with one per city. Switch to every datacenter when you want the sweep to "
-                 + "look for a specific machine — they do not fail together, and the good one is "
-                 + "often not the first.")
+            Hint(state.granularity == .city
+                 ? "One server per city. Switch to Every datacenter to pick the individual servers "
+                    + "inside a city — they do not fail together, and the good one is often not the first."
+                 : "Every server is listed separately. Pick a country, then tick the machines to test.")
 
             SearchField(placeholder: "Search city, country or node", text: $state.searchText)
 
-            HStack(spacing: 6) {
-                Button("All visible") { state.selectAllVisible() }
-                Button("Clear") { state.clearSelection() }
+            FlowRow(spacing: 6) {
+                Button("Select all shown") { state.selectAllVisible() }
+                Button("First per country") { state.selectOnePerVisibleCountry() }
+                Button(showSelectedOnly ? "Showing picked" : "Only picked") {
+                    showSelectedOnly.toggle()
+                }
+                Button("Clear picks") {
+                    state.clearSelection()
+                    showSelectedOnly = false
+                }
                 Menu("By country") {
                     let countries = state.countries
                     if countries.isEmpty {
@@ -178,13 +189,18 @@ struct ConfigPanel: View {
     }
 
     private var serverList: some View {
-        let rows = state.rows
+        let base = state.rows
+        let rows = showSelectedOnly
+            ? base.filter { state.selectedKeys.contains($0.id) }
+            : base
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
                 if rows.isEmpty {
                     Text(state.locations.isEmpty
                          ? "No server list loaded."
-                         : "Nothing matches “\(state.searchText)”.")
+                         : (showSelectedOnly
+                            ? "Nothing picked yet."
+                            : "Nothing matches “\(state.searchText)”."))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 10)
@@ -254,7 +270,7 @@ struct ConfigPanel: View {
                 }
 
                 if !state.availablePorts.isEmpty {
-                    HStack(spacing: 8) {
+                    FlowRow(spacing: 8) {
                         Button("Common") { selectPorts(state.commonPorts) }
                         Button("All") { selectPorts(state.availablePorts) }
                         Button("None") { state.selectedPorts.removeAll() }
