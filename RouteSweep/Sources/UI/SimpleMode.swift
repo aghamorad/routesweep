@@ -101,13 +101,13 @@ struct SimplePanel: View {
             )
 
             HStack(spacing: 6) {
-                RoutePresetChip(title: "Nearby", tint: Theme.accent, help: "Nearby regional countries.") {
+                simplePresetButton("Nearby", icon: "location.fill", tint: Theme.directSafe, help: "Nearby regional countries.") {
                     pick(SimplePanel.nearbyCountries)
                 }
-                RoutePresetChip(title: "Europe & US", tint: Theme.accentDeep, help: "Popular European and North American hubs.") {
+                simplePresetButton("Europe & US", icon: "globe.europe.africa.fill", tint: Theme.sky, help: "Popular European and North American hubs.") {
                     pick(SimplePanel.popularCountries)
                 }
-                RoutePresetChip(title: "Clear", tint: Theme.danger, enabled: !state.simpleCountries.isEmpty, help: "Clear picked countries.") {
+                simplePresetButton("Clear", icon: "xmark", tint: Theme.danger, enabled: !state.simpleCountries.isEmpty, help: "Clear picked countries.") {
                     state.simpleCountries.removeAll()
                 }
             }
@@ -183,6 +183,31 @@ struct SimplePanel: View {
     private func pick(_ names: [String]) {
         let known = Set(state.countries)
         state.simpleCountries = Set(names.filter(known.contains))
+    }
+
+    private func simplePresetButton(
+        _ title: String,
+        icon: String,
+        tint: Color,
+        enabled: Bool = true,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(enabled ? tint : Color.secondary.opacity(0.45))
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .background(Capsule().fill(enabled ? tint.opacity(0.12) : Color.primary.opacity(0.04)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .help(help)
     }
 
     static let nearbyCountries = [
@@ -378,53 +403,115 @@ struct SimpleResults: View {
     // MARK: Before
 
     private var beforeYouStart: some View {
-        ScrollView {
+        let isSafeDirect = !state.providerManagesSystemTunnel
+        let canLaunchDirectly = isSafeDirect || state.activeConnectedVPN == nil
+        return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) {
-                        BrandMark(size: 32)
-                        Text("Nothing tested yet")
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
-                    }
-                    Text(
-                        state.providerManagesSystemTunnel
-                            ? "Pick a few countries on the left and press Find my best route. RouteSweep works through each combination one at a time: connect, measure, disconnect, next."
-                            : "Pick a few countries on the left and press Find my best route. Surfshark mode checks each server cluster directly in seconds and leaves your active VPN untouched."
+                HStack(spacing: 12) {
+                    SemanticIconBadge(
+                        systemImage: isSafeDirect ? "checkmark.shield.fill" : "bolt.horizontal.fill",
+                        tint: isSafeDirect ? Theme.directSafe : Theme.liveTunnel,
+                        size: 38
                     )
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Find your fastest working route")
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                        Text(isSafeDirect
+                             ? "Start a 1-click check below or pick countries on the left. Your active VPN stays on."
+                             : "Pick a preset below or choose countries on the left, then press Find my best route.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
-                Divider()
+                VStack(spacing: 8) {
+                    QuickStartRow(
+                        title: "Sweep Nearby Countries",
+                        subtitle: "Turkey, UAE, Armenia, Georgia, Qatar",
+                        icon: "location.fill",
+                        tint: Theme.directSafe,
+                        badge: canLaunchDirectly ? "1-Click Run" : "Pick 5"
+                    ) {
+                        state.applyQuickStart(countries: SimplePanel.nearbyCountries)
+                        if canLaunchDirectly && !state.targets.isEmpty && state.status.isDrivable {
+                            state.startSweep()
+                        }
+                    }
 
-                ExplainRow(
-                    number: 1,
-                    title: "The country matters less than you would expect",
-                    text: "Most people pick a country and stop there. But the protocol and the port "
-                        + "can change everything, and the provider's own app usually decides those for you. "
-                        + "That hidden choice is what this sweep is looking for."
-                )
-                ExplainRow(
-                    number: 2,
-                    title: state.providerManagesSystemTunnel
-                        ? "It tries one route at a time"
-                        : "Your active VPN stays connected",
-                    text: state.providerManagesSystemTunnel
-                        ? "A VPN can only hold one connection at once, so the sweep goes in order. That is why it takes a few minutes and why your connection drops and comes back."
-                        : "Surfshark mode checks DNS, TCP port reachability (1443/443), and live ping directly to each server cluster — it finishes in seconds and never touches your current VPN."
-                )
-                ExplainRow(
-                    number: 3,
-                    title: "The winner is the one that carried traffic",
-                    text: "Fastest to connect, quickest to answer, and it actually loaded a page through "
-                        + "the tunnel. A route that connects but carries nothing is treated as a failure, "
-                        + "because in practice it is one."
-                )
+                    QuickStartRow(
+                        title: "Sweep Major Europe Hubs",
+                        subtitle: "Germany, Netherlands, France, UK, Sweden",
+                        icon: "globe.europe.africa.fill",
+                        tint: Theme.sky,
+                        badge: canLaunchDirectly ? "1-Click Run" : "Pick 5"
+                    ) {
+                        state.applyQuickStart(countries: ["Germany", "Netherlands", "France", "United Kingdom", "Sweden"])
+                        if canLaunchDirectly && !state.targets.isEmpty && state.status.isDrivable {
+                            state.startSweep()
+                        }
+                    }
+
+                    if state.providerKind == .surfshark {
+                        QuickStartRow(
+                            title: "Quick Dausos Post-Quantum Check",
+                            subtitle: "Dausos TLS 443 · Turkey, Germany, Netherlands",
+                            icon: "sparkles",
+                            tint: Theme.accent,
+                            badge: "~6s"
+                        ) {
+                            state.applyQuickStart(
+                                countries: ["Turkey", "Germany", "Netherlands"],
+                                preferProtocolIDs: ["dausos"]
+                            )
+                            if !state.targets.isEmpty && state.status.isDrivable {
+                                state.startSweep()
+                            }
+                        }
+                    }
+                }
+
+                Divider().opacity(0.35)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    quickFactRow(
+                        icon: "sparkles",
+                        tint: Theme.accent,
+                        title: "Protocol & port matter more than country",
+                        detail: "RouteSweep tests Dausos, WireGuard, TCP and UDP to find what actually gets through."
+                    )
+                    quickFactRow(
+                        icon: isSafeDirect ? "checkmark.shield.fill" : "arrow.triangle.2.circlepath",
+                        tint: isSafeDirect ? Theme.directSafe : Theme.liveTunnel,
+                        title: isSafeDirect ? "Active VPN stays untouched" : "Tests one live tunnel at a time",
+                        detail: isSafeDirect
+                            ? "Surfshark direct checks probe DNS, TCP 443/1443 and ping in seconds without dropping your VPN."
+                            : "Live sweeps connect, measure real page loads, and disconnect cleanly after each route."
+                    )
+                    quickFactRow(
+                        icon: "trophy.fill",
+                        tint: Theme.liveTunnel,
+                        title: "Only routes that carry real traffic win",
+                        detail: "Ranked by speed, latency, and packet loss — pick the green winner in your VPN app."
+                    )
+                }
             }
-            .padding(26)
-            .frame(maxWidth: 620, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: 560, alignment: .leading)
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func quickFactRow(icon: String, tint: Color, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            SemanticIconBadge(systemImage: icon, tint: tint, size: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

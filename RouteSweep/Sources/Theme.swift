@@ -10,10 +10,34 @@ enum Theme {
     static let accentDeep = Color(red: 0.16, green: 0.46, blue: 0.86)
     static let accentWarm = Color(red: 0.98, green: 0.63, blue: 0.25)
 
-    // Semantic safety roles shared across macOS RouteSweep and Housekeeper.
+    // Semantic safety & category roles (Apple HIG + Raycast/Linear color-coded iconography).
     static let directSafe = Color(red: 0.18, green: 0.80, blue: 0.48)
     static let liveTunnel = Color(red: 0.95, green: 0.68, blue: 0.20)
     static let danger = Color(red: 0.90, green: 0.30, blue: 0.34)
+    static let sky = Color(red: 0.24, green: 0.66, blue: 0.94)
+    static let violet = Color(red: 0.56, green: 0.49, blue: 0.98)
+    static let warmOrange = Color(red: 0.95, green: 0.52, blue: 0.20)
+
+    /// Consistent color + SF Symbol identity for each VPN protocol.
+    static func protocolVisual(for id: String, title: String) -> (icon: String, tint: Color, shortLabel: String) {
+        let key = id.lowercased()
+        let lowerTitle = title.lowercased()
+        if key == "dausos" || lowerTitle.contains("dausos") {
+            return ("sparkles", accent, "Dausos")
+        }
+        if key.contains("wireguard") || lowerTitle.contains("wireguard") || key.contains("lightway") {
+            return ("bolt.fill", sky, lowerTitle.contains("lightway") ? "Lightway" : "WireGuard")
+        }
+        if key.contains("tcp") || key.contains("stealth") || key.contains("wstunnel") || lowerTitle.contains("tcp") {
+            let label = key == "openvpntcp" ? "TCP" : (title.components(separatedBy: " (").first ?? title)
+            return ("lock.shield.fill", violet, label)
+        }
+        if key.contains("udp") || key.contains("ike") || lowerTitle.contains("udp") {
+            let label = key == "openvpnudp" ? "UDP" : (title.components(separatedBy: " (").first ?? title)
+            return ("wind", warmOrange, label)
+        }
+        return ("network", accentDeep, title.components(separatedBy: " (").first ?? title)
+    }
 
     static let panelWidth: CGFloat = 354
     static let corner: CGFloat = 18
@@ -426,14 +450,23 @@ struct SectionHeader: View {
 struct StatTile: View {
     let label: String
     let value: String
+    var icon: String? = nil
+    var iconTint: Color = Theme.accent
     var tint: Color = .primary
     var caption: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(iconTint)
+                }
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
             Text(value)
                 .font(Theme.metric(19, weight: .semibold))
                 .foregroundStyle(tint)
@@ -444,6 +477,79 @@ struct StatTile: View {
                     .lineLimit(1)
             }
         }
-        .frame(minWidth: 78, alignment: .leading)
+        .frame(minWidth: 82, alignment: .leading)
+    }
+}
+
+/// Raycast / Apple Settings-style color-coded icon badge for instant visual scanning.
+struct SemanticIconBadge: View {
+    let systemImage: String
+    let tint: Color
+    var size: CGFloat = 28
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+            .fill(tint.opacity(0.16))
+            .overlay(
+                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    .strokeBorder(tint.opacity(0.28), lineWidth: 0.6)
+            )
+            .frame(width: size, height: size)
+            .overlay(
+                Image(systemName: systemImage)
+                    .font(.system(size: size * 0.46, weight: .semibold))
+                    .foregroundStyle(tint)
+            )
+    }
+}
+
+/// Interactive 1-click recipe row shown in the empty stage so the app is useful immediately.
+struct QuickStartRow: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+    let tint: Color
+    let badge: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                SemanticIconBadge(systemImage: icon, tint: tint, size: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(badge)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(tint.opacity(0.14)))
+                Image(systemName: "play.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(hovering ? tint : Color.secondary.opacity(0.6))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(hovering ? tint.opacity(0.10) : Color.primary.opacity(0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(hovering ? tint.opacity(0.40) : Color.primary.opacity(0.08), lineWidth: 0.7)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }

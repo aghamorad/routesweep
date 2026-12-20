@@ -4,6 +4,61 @@ struct ConfigPanel: View {
     @EnvironmentObject var state: AppState
     @State private var showLiveTunnelWarning = false
     @State private var showSelectedOnly = false
+    @State private var regionFilter: QuickRegion = .all
+
+    private enum QuickRegion: String, CaseIterable, Identifiable {
+        case all = "All"
+        case nearby = "Nearby"
+        case europe = "Europe"
+        case americas = "US"
+        case asia = "Asia"
+
+        var id: String { rawValue }
+
+        var icon: String {
+            switch self {
+            case .all: return "globe"
+            case .nearby: return "location.fill"
+            case .europe: return "globe.europe.africa.fill"
+            case .americas: return "globe.americas.fill"
+            case .asia: return "globe.asia.australia.fill"
+            }
+        }
+
+        var tint: Color {
+            switch self {
+            case .all: return Theme.accent
+            case .nearby: return Theme.directSafe
+            case .europe: return Theme.sky
+            case .americas: return Theme.violet
+            case .asia: return Theme.warmOrange
+            }
+        }
+
+        func matches(_ row: LocationRow) -> Bool {
+            switch self {
+            case .all: return true
+            case .nearby:
+                return ["Turkey", "United Arab Emirates", "Armenia", "Georgia", "Qatar", "Cyprus", "Azerbaijan", "Oman", "Bahrain", "Saudi Arabia", "Israel", "Egypt", "Greece", "Bulgaria"]
+                    .contains(row.country)
+            case .europe:
+                let cont = row.representative.continent.lowercased()
+                if cont.contains("europe") { return true }
+                return ["Germany", "Netherlands", "France", "United Kingdom", "Sweden", "Switzerland", "Austria", "Italy", "Spain", "Poland", "Finland", "Norway", "Denmark", "Ireland", "Belgium", "Czech Republic", "Romania", "Hungary", "Portugal"]
+                    .contains(row.country)
+            case .americas:
+                let cont = row.representative.continent.lowercased()
+                if cont.contains("america") { return true }
+                return ["United States", "Canada", "Mexico", "Brazil", "Argentina", "Chile", "Colombia"]
+                    .contains(row.country)
+            case .asia:
+                let cont = row.representative.continent.lowercased()
+                if cont.contains("asia") || cont.contains("pacific") || cont.contains("oceania") { return true }
+                return ["Singapore", "Japan", "Hong Kong", "South Korea", "Taiwan", "India", "Australia", "New Zealand", "Thailand", "Malaysia", "Vietnam"]
+                    .contains(row.country)
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -71,32 +126,38 @@ struct ConfigPanel: View {
     private var compactProtocolRow: some View {
         if !state.protocols.isEmpty {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Protocol")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text("Protocol")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         ForEach(state.protocols) { option in
                             let on = state.selectedProtocols.contains(option.id)
-                            let shortName: String = {
-                                switch option.id.lowercased() {
-                                case "dausos": return "Dausos"
-                                case "wireguard": return "WireGuard"
-                                case "openvpntcp": return "TCP"
-                                case "openvpnudp": return "UDP"
-                                default:
-                                    return option.title.components(separatedBy: " (").first ?? option.title
-                                }
-                            }()
+                            let vis = Theme.protocolVisual(for: option.id, title: option.title)
                             Button {
                                 toggleProtocol(option.id)
                             } label: {
-                                Text(shortName)
-                                    .font(.system(size: 11, weight: on ? .semibold : .medium))
-                                    .foregroundStyle(on ? Color.white : Color.secondary)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 26)
-                                    .background(Capsule().fill(on ? Theme.accent : Color.primary.opacity(0.06)))
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: vis.icon)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(on ? Color.white : vis.tint)
+                                    Text(vis.shortLabel)
+                                        .font(.system(size: 10.5, weight: on ? .semibold : .medium))
+                                        .foregroundStyle(on ? Color.white : Color.primary.opacity(0.84))
+                                }
+                                .padding(.horizontal, 7.5)
+                                .frame(height: 26)
+                                .background(
+                                    Capsule().fill(on ? vis.tint : vis.tint.opacity(0.11))
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(vis.tint.opacity(on ? 0.0 : 0.25), lineWidth: 0.6)
+                                )
                             }
                             .buttonStyle(.plain)
                             .help("\(option.title) — \(option.note)")
@@ -112,11 +173,14 @@ struct ConfigPanel: View {
     private var locationsHeader: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
+                Image(systemName: "server.rack")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.sky)
                 Text("Servers")
                     .font(.system(size: 12, weight: .semibold))
                 Text("\(state.selectedKeys.count) picked")
-                    .font(Theme.metric(11))
-                    .foregroundStyle(state.selectedKeys.isEmpty ? Color.secondary : Theme.accent)
+                    .font(Theme.metric(11, weight: .medium))
+                    .foregroundStyle(state.selectedKeys.isEmpty ? Color.secondary : Theme.directSafe)
                 Spacer()
                 if !state.selectedKeys.isEmpty {
                     Button("Clear") {
@@ -138,6 +202,30 @@ struct ConfigPanel: View {
                 .help("City shows one server per city. Node shows every individual server.")
             }
 
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 3.5) {
+                    ForEach(QuickRegion.allCases) { region in
+                        let active = regionFilter == region
+                        Button {
+                            regionFilter = region
+                        } label: {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: region.icon)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(active ? Color.white : region.tint)
+                                Text(region.rawValue)
+                                    .font(.system(size: 10, weight: active ? .semibold : .medium))
+                                    .foregroundStyle(active ? Color.white : Color.secondary)
+                            }
+                            .padding(.horizontal, 6.5)
+                            .frame(height: 23)
+                            .background(Capsule().fill(active ? region.tint : Color.primary.opacity(0.05)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             HStack(spacing: 6) {
                 SearchField(placeholder: "Search city or country", text: $state.searchText)
                 Menu {
@@ -154,7 +242,7 @@ struct ConfigPanel: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.accent)
                         .frame(width: 26, height: 26)
                 }
                 .menuStyle(.borderlessButton)
@@ -165,7 +253,7 @@ struct ConfigPanel: View {
     }
 
     private var serverList: some View {
-        let base = state.rows
+        let base = state.rows.filter { regionFilter.matches($0) }
         let rows = showSelectedOnly
             ? base.filter { state.selectedKeys.contains($0.id) }
             : base

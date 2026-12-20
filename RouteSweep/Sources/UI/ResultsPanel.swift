@@ -61,24 +61,35 @@ struct ResultsPanel: View {
 
     private var summaryStrip: some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top, spacing: 20) {
-                StatTile(label: "Tested", value: "\(engine.completedCount)/\(engine.totalCount)")
+            HStack(alignment: .top, spacing: 22) {
+                StatTile(
+                    label: "Tested",
+                    value: "\(engine.completedCount)/\(engine.totalCount)",
+                    icon: "checklist",
+                    iconTint: Theme.sky
+                )
                 StatTile(
                     label: "Reachable",
                     value: "\(reachableCount)",
-                    tint: reachableCount > 0 ? Theme.color(for: .good) : .secondary,
+                    icon: "checkmark.circle.fill",
+                    iconTint: Theme.directSafe,
+                    tint: reachableCount > 0 ? Theme.directSafe : .secondary,
                     caption: engine.completedCount > 0
                         ? "\(Int(reachableShare * 100))% of tested" : nil
                 )
                 StatTile(
                     label: "Best route",
                     value: best.map { $0.target.routeLabel.uppercased() } ?? "—",
+                    icon: "trophy.fill",
+                    iconTint: Theme.liveTunnel,
                     tint: best.map { Theme.color(for: $0.verdict) } ?? .secondary,
                     caption: best.map { "\($0.target.location.city)" }
                 )
                 StatTile(
                     label: "Best ping",
                     value: bestPing.map { String(format: "%.0f ms", $0) } ?? "—",
+                    icon: "gauge.with.dots.needle.67percent",
+                    iconTint: Theme.accent,
                     caption: baselinePing.map { String(format: "no-tunnel %.0f ms", $0) }
                 )
                 Spacer(minLength: 0)
@@ -88,8 +99,8 @@ struct ResultsPanel: View {
                 runningBar
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private var runningBar: some View {
@@ -145,13 +156,7 @@ struct ResultsPanel: View {
     private var tableArea: some View {
         Group {
             if engine.results.isEmpty {
-                EmptyState(
-                    icon: "point.topleft.down.to.point.bottomright.curvepath",
-                    title: "No routes tested yet",
-                    message: state.providerManagesSystemTunnel
-                        ? "Pick servers, protocols and ports on the left, then run a sweep. Each route is connected, measured, and torn down in turn."
-                        : "Pick Surfshark countries or clusters on the left, then run a sweep. Servers are probed directly without touching your active VPN."
-                )
+                quickStartEmptyStage
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
@@ -309,6 +314,95 @@ struct ResultsPanel: View {
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.035))
+    }
+
+    // MARK: - 1-Click Quick Start Empty Stage
+
+    private var quickStartEmptyStage: some View {
+        let isSafeDirect = !state.providerManagesSystemTunnel
+        let canLaunchDirectly = !state.providerManagesSystemTunnel || state.activeConnectedVPN == nil
+        return VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 10) {
+                    SemanticIconBadge(
+                        systemImage: isSafeDirect ? "checkmark.shield.fill" : "point.topleft.down.to.point.bottomright.curvepath",
+                        tint: isSafeDirect ? Theme.directSafe : Theme.accent,
+                        size: 36
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ready to find your fastest route")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                        Text(isSafeDirect
+                             ? "Pick servers on the left or launch a 1-click check below — your active VPN stays connected."
+                             : "Pick servers on the left or choose a preset below to populate your sweep.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            VStack(spacing: 8) {
+                QuickStartRow(
+                    title: "Sweep Nearby Countries",
+                    subtitle: "Turkey, UAE, Armenia, Georgia, Qatar",
+                    icon: "location.fill",
+                    tint: Theme.directSafe,
+                    badge: canLaunchDirectly ? "1-Click Run" : "Pick 5"
+                ) {
+                    state.applyQuickStart(countries: ["Turkey", "United Arab Emirates", "Armenia", "Georgia", "Qatar"])
+                    if canLaunchDirectly && !state.targets.isEmpty && state.status.isDrivable {
+                        state.startSweep()
+                    }
+                }
+
+                QuickStartRow(
+                    title: "Sweep Major Europe Hubs",
+                    subtitle: "Germany, Netherlands, France, UK, Sweden",
+                    icon: "globe.europe.africa.fill",
+                    tint: Theme.sky,
+                    badge: canLaunchDirectly ? "1-Click Run" : "Pick 5"
+                ) {
+                    state.applyQuickStart(countries: ["Germany", "Netherlands", "France", "United Kingdom", "Sweden"])
+                    if canLaunchDirectly && !state.targets.isEmpty && state.status.isDrivable {
+                        state.startSweep()
+                    }
+                }
+
+                if state.providerKind == .surfshark {
+                    QuickStartRow(
+                        title: "Quick Dausos Post-Quantum Check",
+                        subtitle: "Dausos TLS 443 · Turkey, Germany, Netherlands",
+                        icon: "sparkles",
+                        tint: Theme.accent,
+                        badge: "~6s"
+                    ) {
+                        state.applyQuickStart(
+                            countries: ["Turkey", "Germany", "Netherlands"],
+                            preferProtocolIDs: ["dausos"]
+                        )
+                        if !state.targets.isEmpty && state.status.isDrivable {
+                            state.startSweep()
+                        }
+                    }
+                } else {
+                    QuickStartRow(
+                        title: "Quick 3-Country Test",
+                        subtitle: "Fast starter check on Turkey, Germany & Netherlands",
+                        icon: "bolt.fill",
+                        tint: Theme.violet,
+                        badge: canLaunchDirectly ? "1-Click Run" : "Pick 3"
+                    ) {
+                        state.applyQuickStart(countries: ["Turkey", "Germany", "Netherlands"])
+                        if canLaunchDirectly && !state.targets.isEmpty && state.status.isDrivable {
+                            state.startSweep()
+                        }
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 520, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
     private func exitText(_ result: SweepResult) -> String? {

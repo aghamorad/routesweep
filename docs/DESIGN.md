@@ -13,3 +13,15 @@
   hostname, never the word "node". Below 1000pt the panel narrows and the
   header drops the Guide label to an icon capsule; action rows wrap instead of
   squeezing their text. See `docs/failures/006-route-sweep-advanced-list-and-responsive.md`.
+
+- **2026-12-20 — Raycast/Apple-inspired color-coded iconography & 1-click Quick Start.**
+  Keep the dark obsidian / alabaster Hovering Two-Sheet Liquid Glass aesthetic,
+  and pair every functional domain with a distinct semantic icon tint
+  (`SemanticIconBadge` + `Theme.protocolVisual`): emerald shield for Surfshark
+  Safe Direct, amber bolt for Live Tunnel, mint sparkles for Dausos, sky bolt
+  for WireGuard, violet lock-shield for TCP, warm-orange wind for UDP, and
+  tinted circular toolbar buttons (`Refresh` sky, `Export` emerald, `Clear`
+  rose). Use a single balanced 3-up segmented client bar (never an orphan 2+1
+  grid), borderless typographic stats (never 4 empty KPI boxes), and 1-click
+  Quick Start recipe rows in the empty stage so users never face a dead void or
+  disabled Start button.

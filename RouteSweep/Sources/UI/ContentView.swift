@@ -122,22 +122,31 @@ struct ContentView: View {
     // MARK: - Integrated Liquid Glass Header
 
     private func integratedHeader(isCompact: Bool) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(state.providerKind.displayName)
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                if !isCompact {
-                    Text(state.providerManagesSystemTunnel
-                         ? "Find the VPN route that carries real traffic"
-                         : "Direct cluster check · active VPN untouched")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        let isSafeDirect = !state.providerManagesSystemTunnel
+        let headerTint = isSafeDirect ? Theme.directSafe : Theme.liveTunnel
+        return HStack(spacing: 10) {
+            HStack(spacing: 9) {
+                SemanticIconBadge(
+                    systemImage: isSafeDirect ? "checkmark.shield.fill" : "bolt.horizontal.fill",
+                    tint: headerTint,
+                    size: 28
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(state.providerKind.displayName)
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                    if !isCompact {
+                        Text(isSafeDirect
+                             ? "Direct cluster check · active VPN untouched"
+                             : "Live tunnel check · finds working routes")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
-            .help(state.providerManagesSystemTunnel
-                  ? "Find the VPN route that carries real traffic"
-                  : "Direct cluster check · active VPN untouched")
+            .help(isSafeDirect
+                  ? "Direct cluster check · active VPN untouched"
+                  : "Find the VPN route that carries real traffic")
 
             Spacer(minLength: 8)
 
@@ -163,7 +172,7 @@ struct ContentView: View {
                 .padding(.horizontal, isCompact ? 8 : 10)
                 .frame(minWidth: 28, minHeight: 28)
                 .background(Capsule().fill(Theme.accent.opacity(0.14)))
-                .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.45), lineWidth: 0.7))
+                .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.42), lineWidth: 0.7))
             }
             .buttonStyle(.plain)
             .help("Take the 30-second interactive guide")
@@ -185,8 +194,9 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.sky)
                     .frame(width: 28, height: 28)
-                    .background(Color.primary.opacity(0.07), in: Circle())
+                    .background(Theme.sky.opacity(0.13), in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(state.isRefreshing || state.engine.isRunning)
@@ -195,10 +205,12 @@ struct ContentView: View {
             Button {
                 exportCSV()
             } label: {
+                let hasResults = !state.engine.results.isEmpty
                 Image(systemName: "square.and.arrow.down")
                     .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(hasResults ? Theme.directSafe : Color.secondary.opacity(0.5))
                     .frame(width: 28, height: 28)
-                    .background(Color.primary.opacity(0.07), in: Circle())
+                    .background(hasResults ? Theme.directSafe.opacity(0.13) : Color.primary.opacity(0.06), in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(state.engine.results.isEmpty)
@@ -207,10 +219,12 @@ struct ContentView: View {
             Button {
                 state.engine.clearResults()
             } label: {
+                let canClear = !state.engine.results.isEmpty && !state.engine.isRunning
                 Image(systemName: "trash")
                     .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(canClear ? Theme.danger : Color.secondary.opacity(0.5))
                     .frame(width: 28, height: 28)
-                    .background(Color.primary.opacity(0.07), in: Circle())
+                    .background(canClear ? Theme.danger.opacity(0.13) : Color.primary.opacity(0.06), in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(state.engine.results.isEmpty || state.engine.isRunning)
@@ -221,6 +235,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
                     .background(Color.primary.opacity(0.07), in: Circle())
             }

@@ -494,6 +494,36 @@ final class AppState: ObservableObject {
         selectedKeys.formUnion(keys)
     }
 
+    /// Picks one representative server per matching country (replacing the current selection)
+    /// and optionally pins specific protocols. Used by the 1-click Quick Start actions.
+    func applyQuickStart(countries names: [String], preferProtocolIDs: [String]? = nil) {
+        let known = Set(countries)
+        let matched = names.filter { known.contains($0) }
+        guard !matched.isEmpty else { return }
+
+        if uiMode == .simple {
+            simpleCountries = Set(matched)
+        } else {
+            let allRows = rowsForSelection
+            var picked = Set<String>()
+            var seenCountries = Set<String>()
+            for row in allRows where matched.contains(row.country) {
+                if seenCountries.insert(row.country).inserted {
+                    picked.insert(row.id)
+                }
+            }
+            selectedKeys = picked
+        }
+
+        if let prefer = preferProtocolIDs {
+            let available = Set(protocols.map(\.id))
+            let valid = Set(prefer.filter { available.contains($0) })
+            if !valid.isEmpty {
+                selectedProtocols = valid
+            }
+        }
+    }
+
     func clearSelection() { selectedKeys.removeAll() }
 
     var selectedRows: [LocationRow] {
