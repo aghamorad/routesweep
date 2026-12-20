@@ -1,3 +1,5 @@
+![RouteSweep — Find a VPN route that works.](docs/routesweep-banner.png)
+
 # RouteSweep: find the VPN route that survives
 
 Available for **macOS** (Apple Silicon & Intel) and **Windows 10 / 11** (`x64` & `ARM64`).
