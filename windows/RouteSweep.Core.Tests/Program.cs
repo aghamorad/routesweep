@@ -304,6 +304,10 @@ internal static class Program
         var hash = UpdateChecker.ParseExpectedSha256(sums, "RouteSweep-0.4.1-Windows-x64.zip");
         Assert(hash == "c520e0e15da612a0bd6fff6c7eb202c45fdcdd218e67566773941c09e3714275", "Parsed exact 64-char sha256");
         Assert(UpdateChecker.ParseExpectedSha256(sums, "missing.zip") is null, "Missing asset returns null");
+        Assert(UpdateChecker.IsAllowedUpdateUrl("https://github.com/aghamorad/routesweep/releases/download/v0.4.3/SHA256SUMS.txt"), "Official github.com HTTPS allowed");
+        Assert(UpdateChecker.IsAllowedUpdateUrl("https://objects.githubusercontent.com/some/asset.zip"), "objects.githubusercontent.com HTTPS allowed");
+        Assert(!UpdateChecker.IsAllowedUpdateUrl("http://github.com/aghamorad/routesweep/releases/latest"), "HTTP scheme rejected");
+        Assert(!UpdateChecker.IsAllowedUpdateUrl("https://evil.example.com/RouteSweep.zip"), "Non-GitHub host rejected");
     }
 
     private static async Task TestSurfsharkSafetyInvariant()

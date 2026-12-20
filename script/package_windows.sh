@@ -9,8 +9,8 @@ export DOTNET_CLI_TELEMETRY_OPTOUT=1
 
 if command -v dotnet >/dev/null 2>&1; then
   DOTNET="dotnet"
-elif [[ -x "/Users/morad/C3PO/Tools/dotnet/dotnet" ]]; then
-  export DOTNET_ROOT="/Users/morad/C3PO/Tools/dotnet"
+elif [[ -x "$HOME/C3PO/Tools/dotnet/dotnet" ]]; then
+  export DOTNET_ROOT="$HOME/C3PO/Tools/dotnet"
   DOTNET="$DOTNET_ROOT/dotnet"
 else
   echo "RouteSweep Windows packaging requires .NET 8 SDK (dotnet)." >&2

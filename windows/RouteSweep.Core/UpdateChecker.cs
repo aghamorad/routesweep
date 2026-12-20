@@ -123,8 +123,18 @@ public static class UpdateChecker
         return null;
     }
 
+    public static bool IsAllowedUpdateUrl(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri)) return false;
+        if (!uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) return false;
+        var host = uri.Host.ToLowerInvariant();
+        return host is "github.com" or "objects.githubusercontent.com" or "release-assets.githubusercontent.com";
+    }
+
     /// <summary>
-    /// Downloads the matching Windows release zip, verifies its SHA-256 checksum (when published),
+    /// Downloads the matching Windows release zip from an official GitHub HTTPS host,
+    /// strictly requires and verifies its SHA-256 checksum against SHA256SUMS.txt,
     /// extracts RouteSweep.exe, and spawns a detached silent batch helper that waits for this process
     /// to exit, atomically swaps RouteSweep.exe (with automatic rollback on error), and relaunches.
     /// </summary>
@@ -139,6 +149,12 @@ public static class UpdateChecker
 
         if (string.IsNullOrWhiteSpace(check.DownloadUrl) || string.IsNullOrWhiteSpace(check.AssetName))
             return new UpdateInstallResult(false, false, "No Windows package was attached to this release.", check.ReleaseUrl);
+
+        if (!IsAllowedUpdateUrl(check.DownloadUrl))
+            return new UpdateInstallResult(false, false, "Update download URL is not an official GitHub HTTPS host; update aborted.", check.ReleaseUrl);
+
+        if (string.IsNullOrWhiteSpace(check.ChecksumsUrl) || !IsAllowedUpdateUrl(check.ChecksumsUrl))
+            return new UpdateInstallResult(false, false, "This release is missing a verified SHA256SUMS.txt file; refusing to install an unverified update.", check.ReleaseUrl);
 
         if (string.IsNullOrWhiteSpace(currentExePath) || !File.Exists(currentExePath) ||
             !currentExePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -162,17 +178,14 @@ public static class UpdateChecker
                 await netStream.CopyToAsync(fileStream, ct).ConfigureAwait(false);
             }
 
-            // Verify SHA-256 checksum against release SHA256SUMS.txt (fail-closed when published).
-            if (!string.IsNullOrWhiteSpace(check.ChecksumsUrl))
-            {
-                var sums = await http.GetStringAsync(check.ChecksumsUrl, ct).ConfigureAwait(false);
-                var expected = ParseExpectedSha256(sums, check.AssetName);
-                if (expected is null)
-                    return new UpdateInstallResult(false, false, "Could not verify SHA-256 checksum from release; update aborted safely.", check.ReleaseUrl);
-                var actual = ComputeFileSha256(zipPath);
-                if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                    return new UpdateInstallResult(false, false, "Downloaded update failed SHA-256 verification and was discarded.", check.ReleaseUrl);
-            }
+            // Strictly verify SHA-256 checksum against release SHA256SUMS.txt (fail-closed).
+            var sums = await http.GetStringAsync(check.ChecksumsUrl, ct).ConfigureAwait(false);
+            var expected = ParseExpectedSha256(sums, check.AssetName);
+            if (expected is null)
+                return new UpdateInstallResult(false, false, "Could not verify SHA-256 checksum from release; update aborted safely.", check.ReleaseUrl);
+            var actual = ComputeFileSha256(zipPath);
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                return new UpdateInstallResult(false, false, "Downloaded update failed SHA-256 verification and was discarded.", check.ReleaseUrl);
 
             ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
             var newExe = Directory.GetFiles(extractDir, "RouteSweep.exe", SearchOption.AllDirectories).FirstOrDefault();

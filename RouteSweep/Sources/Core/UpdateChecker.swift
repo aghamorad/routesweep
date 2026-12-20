@@ -15,6 +15,8 @@ struct UpdateInfo: Sendable {
 
 enum SelfUpdateError: LocalizedError {
     case noDownloadAsset
+    case untrustedDownloadURL
+    case missingChecksums
     case checksumMismatch
     case invalidArchive
     case readOnlyDestination(String)
@@ -22,6 +24,8 @@ enum SelfUpdateError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noDownloadAsset: return "This release did not attach a macOS app archive."
+        case .untrustedDownloadURL: return "The update URL is not from an official GitHub HTTPS host; update aborted."
+        case .missingChecksums: return "This release is missing SHA256SUMS.txt; refusing to install an unverified update."
         case .checksumMismatch: return "The downloaded update failed SHA-256 verification and was discarded."
         case .invalidArchive: return "The downloaded archive did not contain a valid RouteSweep.app."
         case .readOnlyDestination(let dir): return "Cannot replace RouteSweep inside \(dir). Move RouteSweep.app into Applications first."
@@ -105,6 +109,12 @@ enum UpdateChecker {
         guard let downloadURL = info.downloadURL, let assetName = info.assetName else {
             throw SelfUpdateError.noDownloadAsset
         }
+        guard isAllowedUpdateURL(downloadURL) else {
+            throw SelfUpdateError.untrustedDownloadURL
+        }
+        guard let sumsURL = info.checksumsURL, isAllowedUpdateURL(sumsURL) else {
+            throw SelfUpdateError.missingChecksums
+        }
 
         let currentApp = Bundle.main.bundleURL.standardizedFileURL
         let parentDir = currentApp.deletingLastPathComponent()
@@ -128,19 +138,17 @@ enum UpdateChecker {
         }
         try FileManager.default.moveItem(at: tmpFile, to: zipURL)
 
-        if let sumsURL = info.checksumsURL {
-            guard let (sumData, sumResp) = try? await URLSession.shared.data(from: sumsURL),
-                  let sumHTTP = sumResp as? HTTPURLResponse, (200..<300).contains(sumHTTP.statusCode),
-                  let sumText = String(data: sumData, encoding: .utf8),
-                  let expected = parseExpectedSha256(sumText, assetName: assetName) else {
-                try? FileManager.default.removeItem(at: stageDir)
-                throw SelfUpdateError.checksumMismatch
-            }
-            let actual = try sha256Hex(of: zipURL)
-            guard actual.lowercased() == expected.lowercased() else {
-                try? FileManager.default.removeItem(at: stageDir)
-                throw SelfUpdateError.checksumMismatch
-            }
+        guard let (sumData, sumResp) = try? await URLSession.shared.data(from: sumsURL),
+              let sumHTTP = sumResp as? HTTPURLResponse, (200..<300).contains(sumHTTP.statusCode),
+              let sumText = String(data: sumData, encoding: .utf8),
+              let expected = parseExpectedSha256(sumText, assetName: assetName) else {
+            try? FileManager.default.removeItem(at: stageDir)
+            throw SelfUpdateError.checksumMismatch
+        }
+        let actual = try sha256Hex(of: zipURL)
+        guard actual.lowercased() == expected.lowercased() else {
+            try? FileManager.default.removeItem(at: stageDir)
+            throw SelfUpdateError.checksumMismatch
         }
 
         let unzip = try await ProcessRunner.run("/usr/bin/ditto", ["-x", "-k", zipURL.path, extractDir.path], timeout: 60)
@@ -192,6 +200,15 @@ enum UpdateChecker {
         await MainActor.run {
             NSApp.terminate(nil)
         }
+    }
+
+    static func isAllowedUpdateURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else {
+            return false
+        }
+        return host == "github.com"
+            || host == "objects.githubusercontent.com"
+            || host == "release-assets.githubusercontent.com"
     }
 
     private static func sha256Hex(of url: URL) throws -> String {
