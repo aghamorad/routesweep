@@ -1,3 +1,9 @@
+## 0.4.3
+
+- **10-Minute Lazy Mode (`Lazy 10m`):** One-click automatic worldwide sweep that chooses smart high-value servers and protocols on its own within a 600-second wall-clock cap and strictly excludes Israel (`IL` / Tel Aviv / Jerusalem), locked by permanent regression tests on both macOS and Windows.
+- **Surfshark Dausos Protocol (macOS & Windows):** Added Surfshark's post-quantum `Dausos` protocol (`dausos`, probing the TLS 1.3 TCP port `443` control channel plus live ping/jitter without touching your active VPN).
+- **Raycast/Apple-inspired Color-Coded UI & 1-Click Quick Start (macOS):** Balanced 3-up segmented client bar (`Surfshark` · `Windscribe` · `ExpressVPN`), inline color-coded protocol chips (`Dausos` mint sparkles, `WireGuard` sky bolt, `TCP` violet lock-shield, `UDP` warm-orange wind), quick region filters (`All`, `Nearby`, `Europe`, `US`, `Asia`), tinted toolbar actions, borderless typographic stats, and 1-click Quick Start cards replacing the empty results void.
+
 ## 0.4.2
 
 - **Advanced opens on individual datacenters (macOS & Windows):** switching from Simple to Advanced now shows every server separately and keeps the exact one-server-per-city picks instead of dropping them. Manual City / Every datacenter toggles translate the selection (city→all members, datacenter→cities) rather than clearing it.
