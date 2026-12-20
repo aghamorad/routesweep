@@ -176,10 +176,10 @@ def check_invariants() -> None:
         fail("macOS LocationRowView datacenter subtitle must show the node machine name, not the literal word 'node'")
     else:
         ok("macOS datacenter rows show their real node name")
-    if "FlowRow(spacing: 6)" not in mac_config or "First per country" not in mac_config:
-        fail("macOS ConfigPanel selection actions must wrap (FlowRow) and offer 'First per country'")
+    if "RoutePresetChip" not in mac_config or "1 / Country" not in mac_config:
+        fail("macOS ConfigPanel selection actions must use color-coded RoutePresetChip row and offer '1 / Country'")
     else:
-        ok("macOS ConfigPanel selection actions wrap instead of squeezing")
+        ok("macOS ConfigPanel color-coded selection actions verified")
     if "proxy.size.width < 1000" not in mac_ui or "integratedHeader(isCompact:" not in mac_ui:
         fail("macOS ContentView must adapt panel width and header actions below 1000pt")
     else:

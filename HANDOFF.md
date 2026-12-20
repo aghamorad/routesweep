@@ -7,7 +7,16 @@
 - **Role:** Standalone macOS + Windows 10/11 VPN route benchmarker (Surfshark, Windscribe, ExpressVPN) with Simple & Advanced modes, first-launch interactive spotlight & curved-arrow guided tutorial, quiet self-update checker, and optional Markdown log export (`~/Documents/RouteSweep/route-log.md` / `%USERPROFILE%\Documents\RouteSweep\route-log.md`).
 - **Hard Rule:** Never disconnect or tamper with Morad's active VPN during testing or Surfshark sweeps.
 
-## Current State (2026-12-18) — `v0.4.2` (build `5`)
+## Current State (2026-12-20) — Color-Coded RouteSweep UX
+
+- **UX & semantic color coding (`RouteSweep/Sources/Theme.swift`, `UI/SimpleMode.swift`, `UI/ConfigPanel.swift`, `script/check_harness.py`):**
+  - Added shared semantic colors (`Theme.directSafe`, `Theme.liveTunnel`, `Theme.danger`) and `RoutePresetChip` pill component matching Housekeeper's Route Sweep.
+  - Provider cards clearly badge `Safe · Direct` (emerald) for Surfshark vs `Live Tunnel` (amber) for Windscribe/ExpressVPN.
+  - Simple mode presets simplified to one clean color-coded row (`Nearby`, `Europe & US`, `Clear`) with a color-coded `Find my best route` button (green for Safe Direct Check, amber for Live Tunnel).
+  - Advanced mode selection bar replaced with one clean color-coded row (`All`, `1 / Country`, `Picked`, `Clear`) + `Pick by country…` menu.
+  - Verified: `script/check_harness.py` `15/15`, `script/typecheck.sh` PASS (after clearing stale `ModuleCache`), `scan_ui_slop.py` `0 BAN / 0 WARN`.
+
+## Previous State (2026-12-18) — `v0.4.2` (build `5`)
 
 - **Route Sweep Advanced list & responsive layout (macOS + Windows):**
   - Opening Advanced switches to individual datacenters and keeps exactly one representative per picked city (`RouteSelectionPolicy`); manual City/Every datacenter toggles translate the selection instead of clearing it.

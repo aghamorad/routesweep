@@ -100,13 +100,17 @@ struct SimplePanel: View {
                 "Two or three countries is plenty — every one you add makes the sweep longer."
             )
 
-            FlowRow(spacing: 6) {
-                Button("Nearby") { pick(SimplePanel.nearbyCountries) }
-                Button("Popular") { pick(SimplePanel.popularCountries) }
-                Button("Clear") { state.simpleCountries.removeAll() }
+            HStack(spacing: 6) {
+                RoutePresetChip(title: "Nearby", tint: Theme.accent, help: "Nearby regional countries.") {
+                    pick(SimplePanel.nearbyCountries)
+                }
+                RoutePresetChip(title: "Europe & US", tint: Theme.accentDeep, help: "Popular European and North American hubs.") {
+                    pick(SimplePanel.popularCountries)
+                }
+                RoutePresetChip(title: "Clear", tint: Theme.danger, enabled: !state.simpleCountries.isEmpty, help: "Clear picked countries.") {
+                    state.simpleCountries.removeAll()
+                }
             }
-            .controlSize(.small)
-            .font(.system(size: 11))
 
             Text(pickedSummary)
                 .font(.system(size: 10.5))
@@ -242,6 +246,7 @@ struct SimplePanel: View {
                 }
                 .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.color(for: .failed), prominent: true))
             } else {
+                let runTint: Color = state.providerManagesSystemTunnel ? Theme.liveTunnel : Theme.directSafe
                 Button {
                     if state.providerManagesSystemTunnel && state.activeConnectedVPN != nil {
                         showLiveTunnelWarning = true
@@ -249,10 +254,13 @@ struct SimplePanel: View {
                         state.startSweep()
                     }
                 } label: {
-                    Label("Find my best route", systemImage: "bolt.fill")
+                    Label(
+                        "Find my best route",
+                        systemImage: state.providerManagesSystemTunnel ? "bolt.fill" : "checkmark.shield.fill"
+                    )
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.accent, prominent: true))
+                .buttonStyle(RouteCapsuleButtonStyle(tint: runTint, prominent: true))
                 .disabled(state.targets.isEmpty || !state.status.isDrivable)
                 .tourTarget(.run)
             }

@@ -10,6 +10,11 @@ enum Theme {
     static let accentDeep = Color(red: 0.16, green: 0.46, blue: 0.86)
     static let accentWarm = Color(red: 0.98, green: 0.63, blue: 0.25)
 
+    // Semantic safety roles shared across macOS RouteSweep and Housekeeper.
+    static let directSafe = Color(red: 0.18, green: 0.80, blue: 0.48)
+    static let liveTunnel = Color(red: 0.95, green: 0.68, blue: 0.20)
+    static let danger = Color(red: 0.90, green: 0.30, blue: 0.34)
+
     static let panelWidth: CGFloat = 354
     static let corner: CGFloat = 18
     static let panelCorner: CGFloat = 28
@@ -281,18 +286,21 @@ struct DetectedClientsPicker: View {
             ForEach(ProviderKind.allCases) { kind in
                 let st = state.providerStatuses[kind]
                 let isSelected = state.providerKind == kind
+                let isSafeDirect = kind == .surfshark
+                let modeColor: Color = isSafeDirect ? Theme.directSafe : Theme.liveTunnel
                 let dotColor: Color = {
                     guard let st else { return Color.secondary.opacity(0.4) }
-                    if st.tunnel == .connected || st.isDrivable { return Theme.color(for: .excellent) }
-                    if st.installed { return Theme.color(for: .usable) }
+                    if st.tunnel == .connected { return Theme.directSafe }
+                    if st.isDrivable { return modeColor }
+                    if st.installed { return Theme.liveTunnel }
                     return Color.secondary.opacity(0.4)
                 }()
                 let subtitle: String = {
                     guard let st else { return "Checking…" }
                     if !st.installed { return "Missing" }
-                    if kind == .surfshark { return "Direct" }
+                    if isSafeDirect { return "Safe · Direct" }
                     if st.tunnel == .connected { return "Active" }
-                    if st.loggedIn { return "Ready" }
+                    if st.loggedIn { return "Live Tunnel" }
                     if st.detail.lowercased().contains("signing in") { return "Signing in" }
                     return "Sign in"
                 }()
@@ -301,7 +309,7 @@ struct DetectedClientsPicker: View {
                     guard !state.engine.isRunning else { return }
                     state.providerKind = kind
                 } label: {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 5) {
                             Circle()
                                 .fill(dotColor)
@@ -310,10 +318,13 @@ struct DetectedClientsPicker: View {
                                 .font(.system(size: 11, weight: isSelected ? .bold : .semibold))
                                 .lineLimit(1)
                         }
-                        HStack(spacing: 3) {
+                        HStack(spacing: 4) {
                             Text(subtitle)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(isSelected ? Theme.accent : .secondary)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(st?.installed == true ? modeColor : Color.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill((st?.installed == true ? modeColor : Color.secondary).opacity(0.14)))
                                 .lineLimit(1)
                             if let ver = st?.appVersion, !ver.isEmpty {
                                 Text(ver)
@@ -323,16 +334,16 @@ struct DetectedClientsPicker: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(isSelected ? Theme.accent.opacity(0.18) : Color.primary.opacity(0.05))
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(isSelected ? modeColor.opacity(0.13) : Color.primary.opacity(0.05))
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(isSelected ? Theme.accent.opacity(0.70) : Color.primary.opacity(0.10), lineWidth: isSelected ? 1.1 : 0.6)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(isSelected ? modeColor.opacity(0.75) : Color.primary.opacity(0.10), lineWidth: isSelected ? 1.2 : 0.6)
                     )
                 }
                 .buttonStyle(.plain)
@@ -340,6 +351,30 @@ struct DetectedClientsPicker: View {
                 .help(st?.detail ?? kind.displayName)
             }
         }
+    }
+}
+
+/// Shared color-coded pill button for quick presets and selection filters.
+struct RoutePresetChip: View {
+    let title: String
+    let tint: Color
+    var enabled: Bool = true
+    var active: Bool = false
+    var help: String = ""
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(!enabled ? Color.secondary.opacity(0.5) : (active ? Color.white : tint))
+                .frame(maxWidth: .infinity, minHeight: 30)
+                .background(Capsule().fill(active ? tint : tint.opacity(enabled ? 0.13 : 0.05)))
+                .overlay(Capsule().strokeBorder(tint.opacity(enabled ? (active ? 0.9 : 0.35) : 0.12), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .help(help)
     }
 }
 

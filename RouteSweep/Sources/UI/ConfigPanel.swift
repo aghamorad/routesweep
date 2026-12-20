@@ -158,17 +158,24 @@ struct ConfigPanel: View {
 
             SearchField(placeholder: "Search city, country or node", text: $state.searchText)
 
-            FlowRow(spacing: 6) {
-                Button("Select all shown") { state.selectAllVisible() }
-                Button("First per country") { state.selectOnePerVisibleCountry() }
-                Button(showSelectedOnly ? "Showing picked" : "Only picked") {
+            HStack(spacing: 5) {
+                RoutePresetChip(title: "All", tint: Theme.accent, enabled: !state.rows.isEmpty, help: "Tick every visible server.") {
+                    state.selectAllVisible()
+                }
+                RoutePresetChip(title: "1 / Country", tint: Theme.accentDeep, enabled: !state.rows.isEmpty, help: "Pick one server per country.") {
+                    state.selectOnePerVisibleCountry()
+                }
+                RoutePresetChip(title: "Picked", tint: Theme.directSafe, enabled: !state.selectedKeys.isEmpty || showSelectedOnly, active: showSelectedOnly, help: "Show only ticked servers.") {
                     showSelectedOnly.toggle()
                 }
-                Button("Clear picks") {
+                RoutePresetChip(title: "Clear", tint: Theme.danger, enabled: !state.selectedKeys.isEmpty, help: "Untick all servers.") {
                     state.clearSelection()
                     showSelectedOnly = false
                 }
-                Menu("By country") {
+            }
+
+            HStack {
+                Menu("Pick by country…") {
                     let countries = state.countries
                     if countries.isEmpty {
                         Text("No servers loaded")
@@ -179,10 +186,11 @@ struct ConfigPanel: View {
                     }
                 }
                 .menuStyle(.borderlessButton)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.accent)
                 .fixedSize()
+                Spacer()
             }
-            .controlSize(.small)
-            .font(.system(size: 11))
 
             serverList
         }
