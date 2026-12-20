@@ -7,17 +7,16 @@ struct ConfigPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    providerSection
-                    locationsSection
-                    protocolsSection
-                    optionsSection
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 38)
-                .padding(.bottom, 14)
+            VStack(alignment: .leading, spacing: 12) {
+                providerSection
+                compactProtocolRow
+                locationsHeader
+                serverList
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 38)
+            .padding(.bottom, 10)
+            .frame(maxHeight: .infinity, alignment: .top)
 
             Divider().opacity(0.35)
             runBar
@@ -41,158 +40,127 @@ struct ConfigPanel: View {
     // MARK: - Provider
 
     private var providerSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader("Detected VPN Clients") {
-                if state.detectedClientsCount > 0 {
-                    Text("\(state.detectedClientsCount) installed")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.color(for: .excellent))
-                }
-            }
-
+        let isSafeDirect = state.providerKind == .surfshark
+        let statusTint = isSafeDirect ? Theme.directSafe : Theme.liveTunnel
+        return VStack(alignment: .leading, spacing: 6) {
             DetectedClientsPicker()
 
-            statusBadge
-        }
-    }
-
-    private var statusBadge: some View {
-        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(statusColor)
-                    .frame(width: 7, height: 7)
-                Text(statusHeadline)
+                    .fill(state.status.installed ? statusTint : Color.secondary.opacity(0.4))
+                    .frame(width: 6, height: 6)
+                Text(
+                    isSafeDirect
+                        ? "Safe check · keeps your active VPN connected"
+                        : (state.status.loggedIn
+                            ? "Live tunnel · switches your VPN while testing"
+                            : state.status.detail)
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    // MARK: - Compact Protocols Row (always visible above servers)
+
+    @ViewBuilder
+    private var compactProtocolRow: some View {
+        if !state.protocols.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Protocol")
                     .font(.system(size: 11, weight: .medium))
-                Spacer(minLength: 2)
-                if state.isRefreshing {
-                    ProgressView()
-                        .controlSize(.small)
-                        .scaleEffect(0.6)
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(state.protocols) { option in
+                            let on = state.selectedProtocols.contains(option.id)
+                            let shortName: String = {
+                                switch option.id.lowercased() {
+                                case "dausos": return "Dausos"
+                                case "wireguard": return "WireGuard"
+                                case "openvpntcp": return "TCP"
+                                case "openvpnudp": return "UDP"
+                                default:
+                                    return option.title.components(separatedBy: " (").first ?? option.title
+                                }
+                            }()
+                            Button {
+                                toggleProtocol(option.id)
+                            } label: {
+                                Text(shortName)
+                                    .font(.system(size: 11, weight: on ? .semibold : .medium))
+                                    .foregroundStyle(on ? Color.white : Color.secondary)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 26)
+                                    .background(Capsule().fill(on ? Theme.accent : Color.primary.opacity(0.06)))
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(option.title) — \(option.note)")
+                        }
+                    }
                 }
             }
-
-            if let ip = state.status.publicIP, !ip.isEmpty {
-                Text("Public IP \(ip)")
-                    .font(Theme.metric(10))
-                    .foregroundStyle(.secondary)
-            }
-
-            if let advisory = state.status.advisory {
-                Text(advisory)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if !state.status.installed {
-                Text(state.status.detail)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.6)
-        )
-    }
-
-    private var statusColor: Color {
-        if !state.status.installed { return Theme.color(for: .failed) }
-        if !state.status.loggedIn { return Theme.color(for: .usable) }
-        switch state.status.tunnel {
-        case .connected: return Theme.color(for: .excellent)
-        case .connecting, .disconnecting: return Theme.color(for: .usable)
-        default: return Theme.color(for: .good)
-        }
-    }
-
-    private var statusHeadline: String {
-        guard state.status.installed else { return "Client not installed" }
-        guard state.status.loggedIn else { return "Not signed in" }
-        return state.status.tunnel.rawValue.capitalized
     }
 
     // MARK: - Locations
 
-    private var locationsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader("Servers") {
-                HStack(spacing: 6) {
-                    if state.providerKind == .windscribe || state.providerKind == .surfshark {
-                        Button {
-                            state.refreshProviderLocations()
-                        } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 10))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Re-download the \(state.providerKind.displayName) server list")
+    private var locationsHeader: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("Servers")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(state.selectedKeys.count) picked")
+                    .font(Theme.metric(11))
+                    .foregroundStyle(state.selectedKeys.isEmpty ? Color.secondary : Theme.accent)
+                Spacer()
+                if !state.selectedKeys.isEmpty {
+                    Button("Clear") {
+                        state.clearSelection()
+                        showSelectedOnly = false
                     }
-                    Text("\(state.selectedKeys.count) of \(state.rows.count)")
-                        .font(Theme.metric(10))
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.danger)
+                }
+                Picker("", selection: $state.granularity) {
+                    Text("City").tag(Granularity.city)
+                    Text("Node").tag(Granularity.datacenter)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 96)
+                .controlSize(.small)
+                .help("City shows one server per city. Node shows every individual server.")
+            }
+
+            HStack(spacing: 6) {
+                SearchField(placeholder: "Search city or country", text: $state.searchText)
+                Menu {
+                    Button("Select all shown") { state.selectAllVisible() }
+                    Button("One per country") { state.selectOnePerVisibleCountry() }
+                    Button(showSelectedOnly ? "Show all servers" : "Show picked only") {
+                        showSelectedOnly.toggle()
+                    }
+                    Divider()
+                    Button("Clear selection", role: .destructive) {
+                        state.clearSelection()
+                        showSelectedOnly = false
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.secondary)
-                }
-            }
-
-            Picker("", selection: $state.granularity) {
-                ForEach(Granularity.allCases) { g in
-                    Text(g.title).tag(g)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .help(state.granularity == .city
-                  ? "Shows one server per city. Switch to Every datacenter to pick each machine separately."
-                  : "Shows every server separately so you can pick individual machines.")
-
-            Hint(state.granularity == .city
-                 ? "One server per city. Switch to Every datacenter to pick the individual servers "
-                    + "inside a city — they do not fail together, and the good one is often not the first."
-                 : "Every server is listed separately. Pick a country, then tick the machines to test.")
-
-            SearchField(placeholder: "Search city, country or node", text: $state.searchText)
-
-            HStack(spacing: 5) {
-                RoutePresetChip(title: "All", tint: Theme.accent, enabled: !state.rows.isEmpty, help: "Tick every visible server.") {
-                    state.selectAllVisible()
-                }
-                RoutePresetChip(title: "1 / Country", tint: Theme.accentDeep, enabled: !state.rows.isEmpty, help: "Pick one server per country.") {
-                    state.selectOnePerVisibleCountry()
-                }
-                RoutePresetChip(title: "Picked", tint: Theme.directSafe, enabled: !state.selectedKeys.isEmpty || showSelectedOnly, active: showSelectedOnly, help: "Show only ticked servers.") {
-                    showSelectedOnly.toggle()
-                }
-                RoutePresetChip(title: "Clear", tint: Theme.danger, enabled: !state.selectedKeys.isEmpty, help: "Untick all servers.") {
-                    state.clearSelection()
-                    showSelectedOnly = false
-                }
-            }
-
-            HStack {
-                Menu("Pick by country…") {
-                    let countries = state.countries
-                    if countries.isEmpty {
-                        Text("No servers loaded")
-                    } else {
-                        ForEach(countries, id: \.self) { country in
-                            Button(country) { state.select(country: country) }
-                        }
-                    }
+                        .frame(width: 26, height: 26)
                 }
                 .menuStyle(.borderlessButton)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.accent)
                 .fixedSize()
-                Spacer()
+                .help("More selection actions")
             }
-
-            serverList
         }
     }
 
@@ -211,8 +179,8 @@ struct ConfigPanel: View {
                             : "Nothing matches “\(state.searchText)”."))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, 4)
+                        .padding(.vertical, 16)
+                        .frame(maxWidth: .infinity)
                 } else {
                     ForEach(rows) { row in
                         LocationRowView(
@@ -227,14 +195,10 @@ struct ConfigPanel: View {
             .padding(.vertical, 3)
             .padding(.horizontal, 3)
         }
-        .frame(height: 210)
+        .frame(maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.035))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.03))
         )
     }
 
@@ -387,6 +351,7 @@ struct ConfigPanel: View {
                 }
                 .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.color(for: .failed), prominent: true))
             } else {
+                let runTint: Color = state.providerManagesSystemTunnel ? Theme.liveTunnel : Theme.directSafe
                 Button {
                     if state.providerManagesSystemTunnel && state.activeConnectedVPN != nil {
                         showLiveTunnelWarning = true
@@ -394,10 +359,13 @@ struct ConfigPanel: View {
                         state.startSweep()
                     }
                 } label: {
-                    Label("Run sweep", systemImage: "bolt.fill")
+                    Label(
+                        "Start Sweep",
+                        systemImage: state.providerManagesSystemTunnel ? "bolt.fill" : "play.fill"
+                    )
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(RouteCapsuleButtonStyle(tint: Theme.accent, prominent: true))
+                .buttonStyle(RouteCapsuleButtonStyle(tint: runTint, prominent: true))
                 .disabled(state.targets.isEmpty || !state.status.isDrivable)
             }
         }

@@ -140,31 +140,19 @@ struct RouteCapsuleButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12.5, weight: .semibold))
+            .font(.system(size: 13, weight: .semibold, design: .rounded))
             .foregroundStyle(prominent ? Color.white : Color.primary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 40)
             .background {
                 if prominent {
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [tint.opacity(0.95), tint.opacity(0.78)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
+                    Capsule().fill(tint)
                 } else {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.06))
+                    Capsule().fill(Color.primary.opacity(0.08))
                 }
             }
-            .routeGlassChrome(
-                in: Capsule(),
-                tint: prominent ? tint.opacity(0.45) : nil,
-                interactive: true
-            )
-            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1.0) : 0.45)
+            .shadow(color: prominent && isEnabled ? tint.opacity(0.28) : .clear, radius: 8, y: 2)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.84 : 1.0) : 0.38)
             .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
@@ -275,14 +263,7 @@ struct DetectedClientsPicker: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        // An adaptive two-up grid instead of one squeezed row: a narrower
-        // window keeps "Windscribe" and "ExpressVPN" readable instead of
-        // truncating them to "Windscri…" and "Express…".
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 118), spacing: 6, alignment: .leading)],
-            alignment: .leading,
-            spacing: 6
-        ) {
+        HStack(spacing: 3) {
             ForEach(ProviderKind.allCases) { kind in
                 let st = state.providerStatuses[kind]
                 let isSelected = state.providerKind == kind
@@ -290,67 +271,40 @@ struct DetectedClientsPicker: View {
                 let modeColor: Color = isSafeDirect ? Theme.directSafe : Theme.liveTunnel
                 let dotColor: Color = {
                     guard let st else { return Color.secondary.opacity(0.4) }
-                    if st.tunnel == .connected { return Theme.directSafe }
-                    if st.isDrivable { return modeColor }
-                    if st.installed { return Theme.liveTunnel }
-                    return Color.secondary.opacity(0.4)
-                }()
-                let subtitle: String = {
-                    guard let st else { return "Checking…" }
-                    if !st.installed { return "Missing" }
-                    if isSafeDirect { return "Safe · Direct" }
-                    if st.tunnel == .connected { return "Active" }
-                    if st.loggedIn { return "Live Tunnel" }
-                    if st.detail.lowercased().contains("signing in") { return "Signing in" }
-                    return "Sign in"
+                    if !st.installed { return Color.secondary.opacity(0.35) }
+                    return modeColor
                 }()
 
                 Button {
                     guard !state.engine.isRunning else { return }
                     state.providerKind = kind
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(dotColor)
-                                .frame(width: 6.5, height: 6.5)
-                            Text(kind.displayName)
-                                .font(.system(size: 11, weight: isSelected ? .bold : .semibold))
-                                .lineLimit(1)
-                        }
-                        HStack(spacing: 4) {
-                            Text(subtitle)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(st?.installed == true ? modeColor : Color.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill((st?.installed == true ? modeColor : Color.secondary).opacity(0.14)))
-                                .lineLimit(1)
-                            if let ver = st?.appVersion, !ver.isEmpty {
-                                Text(ver)
-                                    .font(.system(size: 9, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 6, height: 6)
+                        Text(kind.displayName)
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium, design: .rounded))
+                            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 30)
                     .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(isSelected ? modeColor.opacity(0.13) : Color.primary.opacity(0.05))
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isSelected ? Color.primary.opacity(0.14) : Color.clear)
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(isSelected ? modeColor.opacity(0.75) : Color.primary.opacity(0.10), lineWidth: isSelected ? 1.2 : 0.6)
-                    )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(state.engine.isRunning)
                 .help(st?.detail ?? kind.displayName)
             }
         }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+        )
     }
 }
 
@@ -477,12 +431,11 @@ struct StatTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label.uppercased())
-                .font(.system(size: 9.5, weight: .semibold))
-                .tracking(0.5)
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(Theme.metric(18, weight: .semibold))
+                .font(Theme.metric(19, weight: .semibold))
                 .foregroundStyle(tint)
             if let caption {
                 Text(caption)
@@ -491,16 +444,6 @@ struct StatTile: View {
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(minWidth: 102, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(tint.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(tint.opacity(0.24), lineWidth: 0.6)
-        )
+        .frame(minWidth: 78, alignment: .leading)
     }
 }
