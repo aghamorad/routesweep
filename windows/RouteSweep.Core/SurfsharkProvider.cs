@@ -16,6 +16,9 @@ public sealed class SurfsharkProvider : IVpnProvider
 
     private static readonly IReadOnlyList<ProtocolOption> Protocols =
     [
+        new("dausos", "Dausos (TLS 443 · Post-Quantum)",
+            "Surfshark's post-quantum protocol. Probes TCP port 443 (Dausos TLS 1.3 control channel) plus live ping/jitter without touching your current VPN.",
+            Array.Empty<int>()),
         new("wireguard", "WireGuard",
             "Tests Surfshark server reachability, port 443/1443 readiness, and live ping/jitter without touching your current VPN.",
             Array.Empty<int>()),
@@ -192,7 +195,12 @@ public sealed class SurfsharkProvider : IVpnProvider
         result.ExitCountry = string.IsNullOrEmpty(target.Location.CountryCode) ? null : target.Location.CountryCode;
         ct.ThrowIfCancellationRequested();
 
-        int[] tcpPorts = target.Proto == "openvpntcp" ? [1443, 443] : [443, 1443];
+        int[] tcpPorts = target.Proto switch
+        {
+            "dausos" => [443],
+            "openvpntcp" => [1443, 443],
+            _ => [443, 1443]
+        };
         double? tcpSeconds = null;
         foreach (int port in tcpPorts)
         {
@@ -216,6 +224,24 @@ public sealed class SurfsharkProvider : IVpnProvider
 
         switch (target.Proto)
         {
+            case "dausos":
+                if (tcpSeconds.HasValue)
+                {
+                    result.ConnectSeconds = tcpSeconds.Value;
+                    result.FetchSeconds = tcpSeconds.Value;
+                    result.FetchSucceeded = true;
+                    if (result.PingMs is null)
+                    {
+                        result.PingMs = tcpSeconds.Value * 1000.0;
+                        result.PacketLoss = 0.0;
+                    }
+                }
+                else
+                {
+                    result.FailureReason = $"TCP port 443 (Dausos control channel) unreachable or filtered on {hostname}";
+                }
+                break;
+
             case "openvpntcp":
                 if (tcpSeconds.HasValue)
                 {
