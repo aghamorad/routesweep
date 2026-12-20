@@ -269,3 +269,120 @@ enum SweepPhase: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - 10-Minute Lazy Mode Planner
+
+/// Automatically picks a broad, smart worldwide set of routes that fits inside
+/// a 10-minute budget (600s) and strictly excludes Israel (`IL`).
+struct LazySweepPlan: Sendable {
+    let datacenterIDs: Set<String>
+    let cityKeys: Set<String>
+    let countryNames: Set<String>
+    let protocolIDs: Set<String>
+    let ports: Set<Int>
+    let estimatedSeconds: Double
+}
+
+enum LazySweepPlanner {
+    static let budgetSeconds: Double = 600
+
+    /// Hard exclusion rule for Lazy Mode (and Nearby quick filters).
+    static func isExcluded(_ location: VPNLocation) -> Bool {
+        let code = location.countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let country = location.country.lowercased()
+        let city = location.city.lowercased()
+        return code == "IL"
+            || country.contains("israel")
+            || city.contains("tel aviv")
+            || city.contains("jerusalem")
+    }
+
+    private static let priorityCountries: [String] = [
+        "Turkey", "United Arab Emirates", "Armenia", "Georgia", "Qatar", "Cyprus", "Oman",
+        "Germany", "Netherlands", "France", "United Kingdom", "Sweden", "Switzerland",
+        "Austria", "Italy", "Spain", "Finland", "Norway", "Poland", "Ireland", "Belgium",
+        "United States", "Canada", "Singapore", "Japan", "Australia", "South Korea"
+    ]
+
+    static func plan(
+        locations: [VPNLocation],
+        protocols: [ProtocolOption],
+        managesSystemTunnel: Bool,
+        budgetSeconds: Double = LazySweepPlanner.budgetSeconds
+    ) -> LazySweepPlan {
+        let allowed = locations.filter { !isExcluded($0) }
+        guard !allowed.isEmpty else {
+            return LazySweepPlan(datacenterIDs: [], cityKeys: [], countryNames: [], protocolIDs: [], ports: [], estimatedSeconds: 0)
+        }
+
+        // Pick best protocols for Lazy Mode.
+        let chosenProtocols: [ProtocolOption]
+        if !managesSystemTunnel {
+            let preferred = ["dausos", "wireguard", "openvpntcp"]
+            let matched = preferred.compactMap { id in protocols.first { $0.id.lowercased() == id } }
+            chosenProtocols = matched.isEmpty ? Array(protocols.prefix(2)) : matched
+        } else {
+            let preferredOrder = ["wireguard", "lightway", "stealth", "tcp", "wstunnel", "udp"]
+            var picked: [ProtocolOption] = []
+            for token in preferredOrder {
+                if let found = protocols.first(where: { $0.id.lowercased().contains(token) && !picked.contains($0) }) {
+                    picked.append(found)
+                }
+                if picked.count >= 2 { break }
+            }
+            chosenProtocols = picked.isEmpty ? Array(protocols.prefix(2)) : picked
+        }
+
+        let protoIDs = Set(chosenProtocols.map(\.id))
+        let allOfferedPorts = Set(chosenProtocols.flatMap(\.ports))
+        let chosenPorts: Set<Int>
+        if allOfferedPorts.contains(443) {
+            chosenPorts = [443]
+        } else if let firstPort = allOfferedPorts.sorted().first {
+            chosenPorts = [firstPort]
+        } else {
+            chosenPorts = []
+        }
+
+        let routesPerLocation = max(1, chosenProtocols.reduce(0) { sum, opt in
+            if opt.ports.isEmpty { return sum + 1 }
+            let count = opt.ports.filter { chosenPorts.contains($0) }.count
+            return sum + max(1, count)
+        })
+
+        let secondsPerRoute: Double = managesSystemTunnel ? 20.0 : 2.5
+        let maxLocations = max(3, Int((budgetSeconds / secondsPerRoute).rounded(.down)) / routesPerLocation)
+
+        // One representative server per country, priority hubs first then all remaining countries.
+        var byCountry: [String: VPNLocation] = [:]
+        for loc in allowed.sorted(by: { ($0.country, $0.city, $0.node) < ($1.country, $1.city, $1.node) }) {
+            if byCountry[loc.country] == nil {
+                byCountry[loc.country] = loc
+            }
+        }
+
+        var ordered: [VPNLocation] = []
+        var used = Set<String>()
+        for name in priorityCountries {
+            if let loc = byCountry[name], used.insert(name).inserted {
+                ordered.append(loc)
+            }
+        }
+        for name in byCountry.keys.sorted() where used.insert(name).inserted {
+            if let loc = byCountry[name] {
+                ordered.append(loc)
+            }
+        }
+
+        let selected = Array(ordered.prefix(maxLocations))
+        let totalRoutes = selected.count * routesPerLocation
+        return LazySweepPlan(
+            datacenterIDs: Set(selected.map(\.id)),
+            cityKeys: Set(selected.map(RouteSelectionPolicy.cityKey)),
+            countryNames: Set(selected.map(\.country)),
+            protocolIDs: protoIDs,
+            ports: chosenPorts,
+            estimatedSeconds: min(budgetSeconds, Double(totalRoutes) * secondsPerRoute)
+        )
+    }
+}

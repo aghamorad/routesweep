@@ -338,3 +338,111 @@ public static class RouteTargetBuilder
         return output;
     }
 }
+
+public sealed record LazySweepPlan(
+    IReadOnlyList<string> DatacenterIds,
+    IReadOnlyList<string> CountryNames,
+    IReadOnlyList<string> ProtocolIds,
+    IReadOnlyList<int> Ports,
+    double EstimatedSeconds);
+
+/// <summary>
+/// Automatically plans a broad, smart 10-minute (600s) worldwide sweep
+/// that strictly excludes Israel (IL / Tel Aviv / Jerusalem).
+/// </summary>
+public static class LazySweepPlanner
+{
+    public const double BudgetSeconds = 600.0;
+
+    private static readonly string[] PriorityCountries =
+    [
+        "Turkey", "United Arab Emirates", "Armenia", "Georgia", "Qatar", "Cyprus", "Oman",
+        "Germany", "Netherlands", "France", "United Kingdom", "Sweden", "Switzerland",
+        "Austria", "Italy", "Spain", "Finland", "Norway", "Poland", "Ireland", "Belgium",
+        "United States", "Canada", "Singapore", "Japan", "Australia", "South Korea"
+    ];
+
+    public static bool IsExcluded(VpnLocation loc)
+    {
+        var code = (loc.CountryCode ?? "").Trim().ToUpperInvariant();
+        var country = (loc.Country ?? "").ToLowerInvariant();
+        var city = (loc.City ?? "").ToLowerInvariant();
+        return code == "IL"
+            || country.Contains("israel")
+            || city.Contains("tel aviv")
+            || city.Contains("jerusalem");
+    }
+
+    public static LazySweepPlan Plan(
+        IReadOnlyList<VpnLocation> locations,
+        IReadOnlyList<ProtocolOption> protocols,
+        bool managesSystemTunnel,
+        double budgetSeconds = BudgetSeconds)
+    {
+        var allowed = locations.Where(l => !IsExcluded(l)).ToList();
+        if (allowed.Count == 0)
+            return new LazySweepPlan([], [], [], [], 0);
+
+        var chosenProtocols = new List<ProtocolOption>();
+        if (!managesSystemTunnel)
+        {
+            foreach (var id in new[] { "dausos", "wireguard", "openvpntcp" })
+            {
+                var found = protocols.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+                if (found is not null) chosenProtocols.Add(found);
+            }
+        }
+        else
+        {
+            foreach (var token in new[] { "wireguard", "lightway", "stealth", "tcp", "wstunnel", "udp" })
+            {
+                var found = protocols.FirstOrDefault(p =>
+                    p.Id.Contains(token, StringComparison.OrdinalIgnoreCase) && !chosenProtocols.Contains(p));
+                if (found is not null) chosenProtocols.Add(found);
+                if (chosenProtocols.Count >= 2) break;
+            }
+        }
+        if (chosenProtocols.Count == 0)
+            chosenProtocols.AddRange(protocols.Take(2));
+
+        var allPorts = chosenProtocols.SelectMany(p => p.Ports).Distinct().OrderBy(p => p).ToList();
+        var chosenPorts = allPorts.Contains(443)
+            ? new List<int> { 443 }
+            : (allPorts.Count > 0 ? new List<int> { allPorts[0] } : new List<int>());
+
+        int routesPerLocation = Math.Max(1, chosenProtocols.Sum(p =>
+            p.Ports.Count == 0 ? 1 : Math.Max(1, p.Ports.Count(chosenPorts.Contains))));
+        double secondsPerRoute = managesSystemTunnel ? 20.0 : 2.5;
+        int maxLocations = Math.Max(3, (int)Math.Floor(budgetSeconds / secondsPerRoute) / routesPerLocation);
+
+        var byCountry = new Dictionary<string, VpnLocation>(StringComparer.OrdinalIgnoreCase);
+        foreach (var loc in allowed
+            .OrderBy(l => l.Country, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(l => l.City, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(l => l.Node, StringComparer.OrdinalIgnoreCase))
+        {
+            byCountry.TryAdd(loc.Country, loc);
+        }
+
+        var ordered = new List<VpnLocation>();
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in PriorityCountries)
+        {
+            if (byCountry.TryGetValue(name, out var loc) && used.Add(name))
+                ordered.Add(loc);
+        }
+        foreach (var kv in byCountry.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (used.Add(kv.Key)) ordered.Add(kv.Value);
+        }
+
+        var picked = ordered.Take(maxLocations).ToList();
+        double est = Math.Min(budgetSeconds, picked.Count * routesPerLocation * secondsPerRoute);
+        return new LazySweepPlan(
+            picked.Select(l => l.Id).ToList(),
+            picked.Select(l => l.Country).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            chosenProtocols.Select(p => p.Id).ToList(),
+            chosenPorts,
+            est);
+    }
+}

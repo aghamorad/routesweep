@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var pendingUpdate: UpdateInfo? = nil
     @State private var showUpdateAlert = false
     @State private var showMoreApps = false
+    @State private var showLazyLiveTunnelWarning = false
 
     private static let tourDoneKey = "routesweep.tourDone.v1"
 
@@ -87,6 +88,24 @@ struct ContentView: View {
                 UserDefaults.standard.set(true, forKey: Self.tourDoneKey)
             }
         }
+        .alert("Your VPN is currently connected", isPresented: $showLazyLiveTunnelWarning) {
+            Button("Keep Current VPN (Cancel)", role: .cancel) {}
+            if state.providerKind != .surfshark {
+                Button("Switch to Surfshark Lazy 10m") {
+                    state.providerKind = .surfshark
+                    Task {
+                        await state.refreshAll()
+                        state.startLazySweep()
+                    }
+                }
+            }
+            Button("Run Live Tunnel Lazy 10m", role: .destructive) {
+                state.startLazySweep()
+            }
+        } message: {
+            let activeName = state.activeConnectedVPN?.kind.displayName ?? "Your VPN"
+            Text("\(activeName) is connected right now. Running a live tunnel Lazy Mode sweep on \(state.providerKind.displayName) will temporarily disconnect it. Surfshark Direct Check tests servers worldwide without touching your active VPN.")
+        }
         .alert("A new update is ready", isPresented: $showUpdateAlert, presenting: pendingUpdate) { info in
             Button("Later", role: .cancel) {}
             Button("Update Now") {
@@ -153,6 +172,30 @@ struct ContentView: View {
             if state.engine.isRunning {
                 runningChip
             }
+
+            Button {
+                if state.providerManagesSystemTunnel && state.activeConnectedVPN != nil {
+                    state.applyLazyMode()
+                    showLazyLiveTunnelWarning = true
+                } else {
+                    state.startLazySweep()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(isCompact ? "10m" : "Lazy 10m")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(Theme.liveTunnel)
+                .padding(.horizontal, isCompact ? 8 : 10)
+                .frame(minWidth: 28, minHeight: 28)
+                .background(Capsule().fill(Theme.liveTunnel.opacity(0.15)))
+                .overlay(Capsule().strokeBorder(Theme.liveTunnel.opacity(0.42), lineWidth: 0.7))
+            }
+            .buttonStyle(.plain)
+            .disabled(state.engine.isRunning || !state.status.isDrivable || state.locations.isEmpty)
+            .help("10-Minute Lazy Mode: automatically picks smart routes worldwide (excluding Israel) and finishes within 10 minutes")
 
             Button {
                 state.uiMode = .simple

@@ -39,7 +39,7 @@ struct ConfigPanel: View {
             switch self {
             case .all: return true
             case .nearby:
-                return ["Turkey", "United Arab Emirates", "Armenia", "Georgia", "Qatar", "Cyprus", "Azerbaijan", "Oman", "Bahrain", "Saudi Arabia", "Israel", "Egypt", "Greece", "Bulgaria"]
+                return ["Turkey", "United Arab Emirates", "Armenia", "Georgia", "Qatar", "Cyprus", "Azerbaijan", "Oman", "Bahrain", "Saudi Arabia", "Egypt", "Greece", "Bulgaria"]
                     .contains(row.country)
             case .europe:
                 let cont = row.representative.continent.lowercased()

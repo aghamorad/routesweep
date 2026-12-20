@@ -343,6 +343,20 @@ struct ResultsPanel: View {
 
             VStack(spacing: 8) {
                 QuickStartRow(
+                    title: "Lazy Mode (10 Min Auto)",
+                    subtitle: "Decides on its own worldwide · finishes in 10 min · excludes Israel",
+                    icon: "wand.and.stars",
+                    tint: Theme.liveTunnel,
+                    badge: canLaunchDirectly ? "10m Auto" : "Plan 10m"
+                ) {
+                    if canLaunchDirectly && state.status.isDrivable {
+                        state.startLazySweep()
+                    } else {
+                        state.applyLazyMode()
+                    }
+                }
+
+                QuickStartRow(
                     title: "Sweep Nearby Countries",
                     subtitle: "Turkey, UAE, Armenia, Georgia, Qatar",
                     icon: "location.fill",

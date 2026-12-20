@@ -255,6 +255,7 @@ final class AppState: ObservableObject {
 
     private var provider: any VPNProvider { ProviderRegistry.provider(for: providerKind) }
     private var hasLoaded = false
+    private var lazyDeadlineTask: Task<Void, Never>?
 
     // MARK: - Lifecycle
 
@@ -612,7 +613,53 @@ final class AppState: ObservableObject {
 
     // MARK: - Running
 
+    /// Populates a smart 10-minute worldwide sweep excluding Israel (`IL`).
+    @discardableResult
+    func applyLazyMode() -> LazySweepPlan {
+        let plan = LazySweepPlanner.plan(
+            locations: locations,
+            protocols: protocols,
+            managesSystemTunnel: providerManagesSystemTunnel
+        )
+        guard !plan.datacenterIDs.isEmpty else { return plan }
+
+        if uiMode == .simple {
+            simpleCountries = plan.countryNames
+        }
+        selectedKeys = granularity == .city ? plan.cityKeys : plan.datacenterIDs
+        if !plan.protocolIDs.isEmpty {
+            selectedProtocols = plan.protocolIDs
+        }
+        if !plan.ports.isEmpty {
+            selectedPorts = plan.ports
+        }
+        return plan
+    }
+
+    /// Runs a 10-minute Lazy Mode sweep with an automatic 600-second wall-clock cap.
+    func startLazySweep() {
+        let plan = applyLazyMode()
+        guard !plan.datacenterIDs.isEmpty, !targets.isEmpty else {
+            banner = "No eligible servers loaded yet for Lazy Mode."
+            return
+        }
+        banner = "Lazy Mode (10 min): automatically testing \(plan.countryNames.count) countries worldwide (Israel excluded)."
+        startSweep()
+        lazyDeadlineTask?.cancel()
+        lazyDeadlineTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(LazySweepPlanner.budgetSeconds) * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.engine.isRunning else { return }
+                self.stopSweep()
+                self.banner = "Lazy Mode reached its 10-minute limit — showing the best routes found so far."
+            }
+        }
+    }
+
     func startSweep() {
+        lazyDeadlineTask?.cancel()
+        lazyDeadlineTask = nil
         let list = targets
         guard !list.isEmpty else {
             banner = "Pick at least one location, protocol and port first."
@@ -650,7 +697,11 @@ final class AppState: ObservableObject {
         NSWorkspace.shared.open(AppPaths.logDirectory)
     }
 
-    func stopSweep() { engine.stop() }
+    func stopSweep() {
+        lazyDeadlineTask?.cancel()
+        lazyDeadlineTask = nil
+        engine.stop()
+    }
 
     func measureBaseline() {
         engine.measureBaseline(probeHost: probeHost, probeURL: probeURL, options: options)

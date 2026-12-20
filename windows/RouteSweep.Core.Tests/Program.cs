@@ -30,6 +30,7 @@ internal static class Program
         Run("Semver update comparison", TestSemverComparison);
         Run("In-app updater selects right Windows arch asset & checksums", TestUpdateAssetSelection);
         Run("In-app updater parses SHA256SUMS.txt cleanly", TestSha256SumsParsing);
+        Run("10-Minute Lazy Mode strictly excludes Israel and fits 600s budget", TestLazyModePlanner);
         await RunAsync("Surfshark direct provider never manages system tunnel", TestSurfsharkSafetyInvariant);
         await RunAsync("SweepEngine instant stop & cancellation safety", TestSweepEngineCancellation);
 
@@ -326,6 +327,29 @@ internal static class Program
         engine.Stop();
         await Task.Delay(100);
         Assert(!engine.IsRunning, "Engine must stop immediately upon Stop()");
+    }
+
+    private static void TestLazyModePlanner()
+    {
+        var locs = new List<VpnLocation>
+        {
+            new("il-tlv", "Tel Aviv", "il-tlv.prod.surfshark.com", "Israel", "IL", "Middle East", false),
+            new("tr-ist", "Istanbul", "tr-ist.prod.surfshark.com", "Turkey", "TR", "Europe", false),
+            new("de-fra", "Frankfurt", "de-fra.prod.surfshark.com", "Germany", "DE", "Europe", false),
+            new("nl-ams", "Amsterdam", "nl-ams.prod.surfshark.com", "Netherlands", "NL", "Europe", false),
+        };
+        var protos = new List<ProtocolOption>
+        {
+            new("dausos", "Dausos", "", Array.Empty<int>()),
+            new("wireguard", "WireGuard", "", Array.Empty<int>()),
+            new("openvpntcp", "OpenVPN TCP", "", Array.Empty<int>()),
+        };
+        Assert(LazySweepPlanner.IsExcluded(locs[0]), "Israel (IL) must be excluded");
+        var plan = LazySweepPlanner.Plan(locs, protos, managesSystemTunnel: false);
+        Assert(!plan.CountryNames.Contains("Israel"), "Lazy plan must never contain Israel");
+        Assert(!plan.DatacenterIds.Contains("il-tlv"), "Lazy plan must never contain Tel Aviv");
+        Assert(plan.CountryNames.Count == 3, $"Expected 3 non-Israel countries, got {plan.CountryNames.Count}");
+        Assert(plan.EstimatedSeconds <= 600.0, "Lazy plan must fit inside 600s budget");
     }
 
     private sealed class SlowFakeProvider : IVpnProvider
