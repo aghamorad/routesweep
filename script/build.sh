@@ -58,6 +58,7 @@ echo "Building RouteSweep for $ARCH..."
 cp "$ROOT_DIR/RouteSweep/Info.plist" "$APP/Contents/Info.plist"
 # Named AppIcon.icns to match CFBundleIconFile in the plist.
 cp "$ROOT_DIR/Resources/Icon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT_DIR/Resources/benign-monster-octopus.png" "$APP/Contents/Resources/benign-monster-octopus.png"
 # Windscribe's own `locations` command answers with an empty payload on macOS,
 # so the shipped list is the primary source, not a fallback.
 cp "$ROOT_DIR/Resources/locations.json" "$APP/Contents/Resources/locations.json"

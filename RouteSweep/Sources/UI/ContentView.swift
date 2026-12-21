@@ -371,13 +371,29 @@ struct ContentView: View {
 
             Text("·").foregroundStyle(.tertiary)
 
-            HStack(spacing: 5) {
-                BrandMark(size: 12)
-                    .opacity(0.9)
+            HStack(spacing: 3.5) {
+                if let url = Bundle.main.url(forResource: "benign-monster-octopus", withExtension: "png"),
+                   let raw = NSImage(contentsOf: url) {
+                    let mark: NSImage = {
+                        let copy = (raw.copy() as? NSImage) ?? raw
+                        copy.isTemplate = true
+                        return copy
+                    }()
+                    Image(nsImage: mark)
+                        .renderingMode(.template)
+                        .interpolation(.high)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(height: 9)
+                        .accessibilityHidden(true)
+                }
                 Text("Made by Morad")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 7.5, weight: .regular))
             }
+            .foregroundStyle(.secondary.opacity(0.30))
+            .help("Benign Monster")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Made by Morad, Benign Monster")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

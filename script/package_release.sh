@@ -76,6 +76,7 @@ stage_app() {
   cp "$binary" "$dest/Contents/MacOS/RouteSweep"
   cp "$ROOT_DIR/RouteSweep/Info.plist" "$dest/Contents/Info.plist"
   cp "$ROOT_DIR/Resources/Icon.icns" "$dest/Contents/Resources/AppIcon.icns"
+  cp "$ROOT_DIR/Resources/benign-monster-octopus.png" "$dest/Contents/Resources/benign-monster-octopus.png"
   cp "$ROOT_DIR/Resources/locations.json" "$dest/Contents/Resources/locations.json"
   cp "$ROOT_DIR/Resources/surfshark_clusters.json" "$dest/Contents/Resources/surfshark_clusters.json"
   local commit_sha
