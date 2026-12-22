@@ -105,18 +105,40 @@ public sealed partial class WindscribeProvider : IVpnProvider
 
     public static ProviderStatus ParseStatusText(string text, string? cliPath, string? appVersion = null, string? appPath = null)
     {
-        var cleaned = CliOutput.StripLogLines(text);
+        var cleaned = CliOutput.StripLogLines(text).Trim();
         var fields = CliOutput.KeyValuePairs(cleaned);
 
         string login = FirstField(fields, "login", "login state", "account", "auth");
         string connect = FirstField(fields, "connection", "connect state", "status", "state");
-        if (string.IsNullOrEmpty(connect)) connect = "Disconnected";
         string internet = FirstField(fields, "internet", "internet connectivity", "network");
         string rawIp = FirstField(fields, "ip", "public ip", "vpn ip", "external ip");
         string? ip = CliOutput.ExtractIpv4(rawIp);
 
-        var lowLogin = login.ToLowerInvariant();
         var lowText = cleaned.ToLowerInvariant();
+        bool hasRecognizableSchema = !string.IsNullOrEmpty(login)
+            || !string.IsNullOrEmpty(connect)
+            || lowText.Contains("logged in")
+            || lowText.Contains("disconnected")
+            || lowText.Contains("connected");
+
+        if (string.IsNullOrEmpty(cleaned) || !hasRecognizableSchema)
+        {
+            return new ProviderStatus(
+                CliPath: cliPath,
+                Installed: true,
+                LoggedIn: false,
+                Detail: "Incompatible Windscribe CLI status output",
+                Tunnel: TunnelState.Unknown,
+                PublicIp: null,
+                Advisory: "Windscribe CLI returned empty or unrecognized status output. Check for a Windscribe update before sweeping.",
+                AppVersion: appVersion,
+                AppPath: appPath,
+                ManagesSystemTunnel: true,
+                CliState: CliResolutionState.Incompatible);
+        }
+
+        if (string.IsNullOrEmpty(connect)) connect = "Disconnected";
+        var lowLogin = login.ToLowerInvariant();
         bool isLoggingIn = lowLogin.Contains("logging in");
         bool isLoggedIn = !isLoggingIn && (
             lowLogin.Contains("logged in")
@@ -144,7 +166,8 @@ public sealed partial class WindscribeProvider : IVpnProvider
             Advisory: advisory,
             AppVersion: appVersion,
             AppPath: appPath,
-            ManagesSystemTunnel: true);
+            ManagesSystemTunnel: true,
+            CliState: CliResolutionState.Verified);
     }
 
     public async Task<TunnelState> TunnelStateAsync(CancellationToken ct = default)
@@ -197,9 +220,16 @@ public sealed partial class WindscribeProvider : IVpnProvider
             {
                 try
                 {
-                    var text = await RunCliAsync(["ports", proto], 8.0, ct).ConfigureAwait(false);
-                    var live = CliOutput.ParseIntList(text);
-                    if (live.Count > 0) ports = live.ToArray();
+                    var cli = FindCliPath();
+                    if (cli is not null)
+                    {
+                        var outp = await ProcessRunner.RunAsync(cli, ["ports", proto], 8.0, ct).ConfigureAwait(false);
+                        if (!outp.TimedOut && outp.ExitCode == 0)
+                        {
+                            var live = CliOutput.ParsePortList(outp.Stdout);
+                            if (live.Count > 0) ports = live.ToArray();
+                        }
+                    }
                 }
                 catch { }
             }
@@ -208,19 +238,30 @@ public sealed partial class WindscribeProvider : IVpnProvider
                 Id: proto,
                 Title: PrettyProto(proto),
                 Note: ProtocolNotes.TryGetValue(proto, out var note) ? note : "Protocol reported by your installed Windscribe client.",
-                Ports: ports));
+                Ports: ports,
+                Transport: TransportFor(proto),
+                Availability: available ? ProtocolAvailability.LiveTunnel : ProtocolAvailability.Unavailable,
+                DefaultPort: ports.Length > 0 ? ports[0] : null));
         }
         return list;
     }
 
     public async Task<IReadOnlyList<VpnLocation>> LoadLocationsAsync(CancellationToken ct = default)
     {
+        var metadata = LoadJsonMetadata();
+
+        // 1. Live windscribe-cli locations (authoritative for the installed client)
+        var cliLocs = await LoadLocationsFromCliAsync(metadata, ct).ConfigureAwait(false);
+        if (cliLocs is { Count: > 0 }) return cliLocs;
+
+        // 2. Cached JSON
         if (File.Exists(AppPaths.CachedWindscribeLocations))
         {
             var cached = ParseLocationsJson(await File.ReadAllTextAsync(AppPaths.CachedWindscribeLocations, ct).ConfigureAwait(false));
             if (cached.Count > 0) return cached;
         }
 
+        // 3. Embedded JSON snapshot
         var embedded = SurfsharkProvider.ReadEmbeddedResource("RouteSweep.Core.locations.json");
         if (!string.IsNullOrEmpty(embedded))
         {
@@ -228,22 +269,62 @@ public sealed partial class WindscribeProvider : IVpnProvider
             if (locs.Count > 0) return locs;
         }
 
-        var cliLocs = await LoadLocationsFromCliAsync(ct).ConfigureAwait(false);
-        return cliLocs ?? Array.Empty<VpnLocation>();
+        return Array.Empty<VpnLocation>();
+    }
+
+    private static List<VpnLocation> LoadJsonMetadata()
+    {
+        if (File.Exists(AppPaths.CachedWindscribeLocations))
+        {
+            var cached = ParseLocationsJson(File.ReadAllText(AppPaths.CachedWindscribeLocations));
+            if (cached.Count > 0) return cached;
+        }
+        var embedded = SurfsharkProvider.ReadEmbeddedResource("RouteSweep.Core.locations.json");
+        return string.IsNullOrEmpty(embedded) ? new List<VpnLocation>() : ParseLocationsJson(embedded);
     }
 
     public async Task<int> RefreshLocationsAsync(CancellationToken ct = default)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("RouteSweep/0.4.0");
-        var json = await http.GetStringAsync("https://api.windscribe.com/WebsiteStatus", ct).ConfigureAwait(false);
-        var parsed = ParseLocationsJson(json);
-        if (parsed.Count == 0)
-            throw new ProcessRunException("The Windscribe endpoint did not return a server list — your network may be redirecting it.");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"RouteSweep/{BuildInfo.CurrentVersion}");
+        try
+        {
+            var json = await http.GetStringAsync("https://api.windscribe.com/WebsiteStatus", ct).ConfigureAwait(false);
+            var parsed = ParseLocationsJson(json);
+            if (parsed.Count > 0)
+            {
+                Directory.CreateDirectory(AppPaths.SupportDirectory);
+                await File.WriteAllTextAsync(AppPaths.CachedWindscribeLocations, json, ct).ConfigureAwait(false);
+                return parsed.Count;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch { }
 
-        Directory.CreateDirectory(AppPaths.SupportDirectory);
-        await File.WriteAllTextAsync(AppPaths.CachedWindscribeLocations, json, ct).ConfigureAwait(false);
-        return parsed.Count;
+        var live = await LoadLocationsFromCliAsync(LoadJsonMetadata(), ct).ConfigureAwait(false);
+        if (live is { Count: > 0 }) return live.Count;
+        throw new ProcessRunException("Could not reach Windscribe's API or local CLI for a fresh server list.");
+    }
+
+    public static (string Country, string Code) NormalizeGroupCountry(string rawCountry, string rawCode)
+    {
+        var trimmed = (rawCountry ?? "").Trim();
+        var code = (rawCode ?? "").Trim().ToUpperInvariant();
+        if (trimmed.Equals("US", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("US ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("United States", StringComparison.OrdinalIgnoreCase) ||
+            code == "US")
+            return ("United States", "US");
+        if (trimmed.StartsWith("Canada", StringComparison.OrdinalIgnoreCase) || code == "CA")
+            return ("Canada", "CA");
+        if (trimmed.Equals("UK", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("United Kingdom", StringComparison.OrdinalIgnoreCase) ||
+            code == "GB")
+            return ("United Kingdom", "GB");
+        return (trimmed, code);
     }
 
     public static List<VpnLocation> ParseLocationsJson(string json)
@@ -266,9 +347,10 @@ public sealed partial class WindscribeProvider : IVpnProvider
                 var entry = entryProp.Value;
                 if (entry.ValueKind != JsonValueKind.Object) continue;
 
-                string country = entry.TryGetProperty("name", out var nEl) ? (nEl.GetString()?.Trim() ?? "Unknown") : "Unknown";
+                string rawCountry = entry.TryGetProperty("name", out var nEl) ? (nEl.GetString()?.Trim() ?? "Unknown") : "Unknown";
                 string continent = entry.TryGetProperty("continent", out var cEl) ? (cEl.GetString() ?? "") : "";
-                string code = entry.TryGetProperty("country_code", out var ccEl) ? (ccEl.GetString() ?? "") : "";
+                string rawCode = entry.TryGetProperty("country_code", out var ccEl) ? (ccEl.GetString() ?? "") : "";
+                var (country, code) = NormalizeGroupCountry(rawCountry, rawCode);
 
                 if (!entry.TryGetProperty("pops", out var popsEl) || popsEl.ValueKind != JsonValueKind.Array)
                     continue;
@@ -304,9 +386,11 @@ public sealed partial class WindscribeProvider : IVpnProvider
                         City: city,
                         Node: node,
                         Country: country,
-                        CountryCode: code.ToUpperInvariant(),
+                        CountryCode: code,
                         Continent: continent,
-                        IsPremium: isPremium));
+                        IsPremium: isPremium,
+                        ConnectIdentifier: string.IsNullOrEmpty(node) ? city : node,
+                        ServerType: "standard"));
                 }
             }
         }
@@ -315,15 +399,22 @@ public sealed partial class WindscribeProvider : IVpnProvider
             return new List<VpnLocation>();
         }
 
-        return list
-            .OrderBy(l => l.Country, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.City, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.Node, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        return VpnLocation.NormalizeCatalog(list);
     }
 
-    public static List<VpnLocation> ParseLocationsFromCliText(string rawText)
+    public static List<VpnLocation> ParseLocationsFromCliText(string rawText, IReadOnlyList<VpnLocation>? metadata = null)
     {
+        var metaByCityNode = new Dictionary<string, VpnLocation>(StringComparer.OrdinalIgnoreCase);
+        var metaByCountry = new Dictionary<string, VpnLocation>(StringComparer.OrdinalIgnoreCase);
+        if (metadata is not null)
+        {
+            foreach (var m in metadata)
+            {
+                metaByCityNode.TryAdd($"{m.City}|{m.Node}", m);
+                metaByCountry.TryAdd(m.Country, m);
+            }
+        }
+
         var cleaned = CliOutput.StripLogLines(rawText);
         var list = new List<VpnLocation>();
         foreach (var raw in cleaned.Replace("\r\n", "\n").Split('\n'))
@@ -331,52 +422,55 @@ public sealed partial class WindscribeProvider : IVpnProvider
             var line = raw.Trim();
             if (string.IsNullOrEmpty(line)) continue;
             var low = line.ToLowerInvariant();
-            if (low.StartsWith("best location") || low.StartsWith("error") || low.StartsWith("usage")) continue;
+            string[] rejectedPrefixes = ["best location", "error", "usage", "warning", "failed", "unable", "cannot", "not logged in", "please ", "daemon", "invalid"];
+            if (rejectedPrefixes.Any(low.StartsWith)) continue;
 
+            bool isPro = line.Contains("(Pro)", StringComparison.OrdinalIgnoreCase);
             line = TrailingParensRegex().Replace(line, "").Trim();
             var parts = line.Split(" - ", StringSplitOptions.RemoveEmptyEntries)
                 .Select(p => p.Trim())
                 .Where(p => !string.IsNullOrEmpty(p))
                 .ToArray();
             if (parts.Length < 2) continue;
+            if (!char.IsLetter(parts[0][0]) || parts[0].Contains(':')) continue;
 
-            string rawCountry = parts[0];
-            (string country, string code) = rawCountry switch
-            {
-                var s when s.StartsWith("US ", StringComparison.Ordinal) || s == "US" => ("United States", "US"),
-                var s when s.StartsWith("Canada", StringComparison.Ordinal) => ("Canada", "CA"),
-                "UK" or "United Kingdom" => ("United Kingdom", "GB"),
-                _ => (rawCountry, "")
-            };
+            var (country, initialCode) = NormalizeGroupCountry(parts[0], "");
             string city = parts[1];
             string node = parts.Length >= 3 ? string.Join(" - ", parts.Skip(2)) : "";
 
+            metaByCityNode.TryGetValue($"{city}|{node}", out var exactMeta);
+            metaByCountry.TryGetValue(country, out var countryMeta);
+            string code = !string.IsNullOrEmpty(initialCode)
+                ? initialCode
+                : (!string.IsNullOrEmpty(exactMeta?.CountryCode) ? exactMeta!.CountryCode : (countryMeta?.CountryCode ?? ""));
+            string continent = exactMeta?.Continent ?? countryMeta?.Continent ?? "";
+            bool premium = isPro || (exactMeta?.IsPremium ?? false);
+            string id = !string.IsNullOrEmpty(code) ? $"{code}|{city}|{node}" : $"cli|{country}|{city}|{node}";
+
             list.Add(new VpnLocation(
-                Id: $"cli|{country}|{city}|{node}",
+                Id: id,
                 City: city,
                 Node: node,
                 Country: country,
                 CountryCode: code,
-                Continent: "",
-                IsPremium: false));
+                Continent: continent,
+                IsPremium: premium,
+                ConnectIdentifier: string.IsNullOrEmpty(node) ? city : node,
+                ServerType: "standard"));
         }
 
-        return list
-            .OrderBy(l => l.Country, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.City, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.Node, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        return VpnLocation.NormalizeCatalog(list);
     }
 
-    private static async Task<IReadOnlyList<VpnLocation>?> LoadLocationsFromCliAsync(CancellationToken ct)
+    private static async Task<IReadOnlyList<VpnLocation>?> LoadLocationsFromCliAsync(IReadOnlyList<VpnLocation> metadata, CancellationToken ct)
     {
         var cli = FindCliPath();
         if (cli is null) return null;
         try
         {
             var output = await ProcessRunner.RunAsync(cli, ["locations"], 12.0, ct).ConfigureAwait(false);
-            if (output.TimedOut) return null;
-            var parsed = ParseLocationsFromCliText(output.Stdout);
+            if (output.TimedOut || output.ExitCode != 0) return null;
+            var parsed = ParseLocationsFromCliText(output.Stdout, metadata);
             return parsed.Count > 0 ? parsed : null;
         }
         catch
@@ -429,6 +523,15 @@ public sealed partial class WindscribeProvider : IVpnProvider
         }
         return "";
     }
+
+    private static RouteTransport TransportFor(string proto) => proto.ToLowerInvariant() switch
+    {
+        "wireguard" or "udp" => RouteTransport.Udp,
+        "ikev2" => RouteTransport.Ikev2,
+        "tcp" or "stealth" => RouteTransport.Tcp,
+        "wstunnel" => RouteTransport.Websocket,
+        _ => RouteTransport.Unknown
+    };
 
     private static string PrettyProto(string proto) => proto.ToLowerInvariant() switch
     {

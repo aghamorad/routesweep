@@ -35,17 +35,17 @@ struct GuidedTourStep {
         GuidedTourStep(
             target: .countries,
             title: "2. Pick 2 or 3 countries",
-            body: "Tap Nearby for fast neighboring countries, Popular for major hubs, or tap any country pills you want to test."
+            body: "Tap Nearby for fast neighboring countries, Europe & US for major hubs, or tap any country pills you want to test."
         ),
         GuidedTourStep(
             target: .depth,
             title: "3. Choose how deep to look",
-            body: "Quick checks one server per city in seconds. Thorough checks every datacenter. Careful loads a real web page to prove traffic truly flows."
+            body: "Quick checks one server per city in seconds. Thorough checks every datacenter. Careful adds full protocol/port checks and page fetches on live tunnels."
         ),
         GuidedTourStep(
             target: .run,
-            title: "4. Hit \"Find my best route\"",
-            body: "Press this button and let RouteSweep test every combination for you. You can stop anytime with one click."
+            title: "4. Start your check",
+            body: "Press the start button below and let RouteSweep test every picked route for you. Live tunnel checks always ask first, and you can press Stop anytime."
         ),
         GuidedTourStep(
             target: .mode,
@@ -140,6 +140,7 @@ struct GuidedTourOverlay: View {
                     onFinish()
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
 

@@ -189,6 +189,27 @@ def check_invariants() -> None:
     else:
         ok("Windows Advanced datacenter transition + narrow-window CSS verified")
 
+    mac_models = read_text("RouteSweep/Sources/Models.swift")
+    mac_engine = read_text("RouteSweep/Sources/Core/SweepEngine.swift")
+    if ("let connectIdentifier: String" in mac_models
+            and "enum ProtocolAvailability" in mac_models
+            and "enum VerificationMode" in mac_models
+            and "struct SweepAccounting" in mac_models
+            and "engineSink" in mac_state
+            and "func requestStartSweep()" in mac_state
+            and "func waitForIdle()" in mac_engine):
+        ok("Failure-007 catalog honesty, engineSink, live-tunnel consent & cancellation guards verified")
+    else:
+        fail("Missing failure-007 guards (connectIdentifier, ProtocolAvailability, VerificationMode, SweepAccounting, engineSink, requestStartSweep, or waitForIdle)")
+
+    if ('s.contains("not connected")' in mac_models
+            and 'parsePortList' in read_text("RouteSweep/Sources/Providers/VPNProvider.swift")
+            and 'host.Contains("-st"' not in ss_cs
+            and 'FlowRow(spacing: 4)' in mac_config):
+        ok("Failure-010 parser parity, non-static -st guard, port validation & unclipped region filter verified")
+    else:
+        fail("Missing failure-010 guards (macOS 'not connected' parse, parsePortList, Windows -st guard, or FlowRow region filter)")
+
 
 def check_docs_and_failures() -> None:
     readme = read_text("README.md")

@@ -1,3 +1,9 @@
+## 0.4.4
+
+- **Catalog & Protocol Honesty (macOS & Windows):** Separated Surfshark standard vs static IP clusters (fixing Luxembourg `lu-ste` and Stockholm `se-sto` false-static classification on Windows), stopped probing unsupported/UDP Surfshark protocols over TCP `443/1443` (recording honest `.skipped` results instead), preserved raw ExpressVPN CLI slugs in `connectIdentifier` with expanded ISO aliases, and prioritized live Windscribe CLI locations with US/Canada normalization.
+- **Fail-Closed Vendor CLI Trust & Resilience (macOS):** Added `Security.framework` Developer ID Team ID + enclosing bundle and executable allowlist validation (`Contents/MacOS`, `Contents/Helpers`, `Contents/Resources/bin`), automatic relocation/update recovery, honest CLI blocked/incompatible/stale status banners, and selection preservation across catalog failures and relaunches.
+- **Deterministic Cancellation, Parser Hardening & UI Polish:** Fixed `TunnelState.parse("Not connected")`, rejected CLI error/warning/timestamp prose in catalog and port parsers with `exitCode == 0` checks and `1...65535` port validation, unified skipped-route progress and baseline stop isolation, verified child process reaping on timeout/cancel, replaced clipped region filter scrolling with `FlowRow`, improved dark-mode disabled protocol contrast, replaced raw `"DAUSOS"` jargon in Simple Mode with plain instructions, and hardened `NSWindow` teardown (`isReleasedWhenClosed = false`).
+
 ## 0.4.3
 
 - **10-Minute Lazy Mode (`Lazy 10m`):** One-click automatic worldwide sweep that chooses smart high-value servers and protocols on its own within a 600-second wall-clock cap and strictly excludes Israel (`IL` / Tel Aviv / Jerusalem), locked by permanent regression tests on both macOS and Windows.

@@ -16,19 +16,19 @@ public sealed class ExpressVpnProvider : IVpnProvider
     [
         new("lightwayudp", "Lightway UDP",
             "ExpressVPN's own protocol. Fastest of the five, and the one it uses by default.",
-            Array.Empty<int>()),
+            Array.Empty<int>(), Transport: RouteTransport.Udp, Availability: ProtocolAvailability.LiveTunnel),
         new("lightwaytcp", "Lightway TCP",
             "Same protocol carried over TCP — slower, but survives UDP filtering.",
-            Array.Empty<int>()),
+            Array.Empty<int>(), Transport: RouteTransport.Tcp, Availability: ProtocolAvailability.LiveTunnel),
         new("openvpnudp", "OpenVPN UDP",
             "The long-standing standard. Quick, and widely recognised.",
-            Array.Empty<int>()),
+            Array.Empty<int>(), Transport: RouteTransport.Udp, Availability: ProtocolAvailability.LiveTunnel),
         new("openvpntcp", "OpenVPN TCP",
             "Port 443 TCP. The classic fallback when a network only lets HTTPS out.",
-            Array.Empty<int>()),
+            Array.Empty<int>(), Transport: RouteTransport.Tcp, Availability: ProtocolAvailability.LiveTunnel),
         new("wireguard", "WireGuard",
             "Lean and fast, but an obvious fingerprint on the wire.",
-            Array.Empty<int>())
+            Array.Empty<int>(), Transport: RouteTransport.Udp, Availability: ProtocolAvailability.LiveTunnel)
     ];
 
     public static string? FindInstallDir() =>
@@ -134,8 +134,30 @@ public sealed class ExpressVpnProvider : IVpnProvider
             .Select(l => l.Trim())
             .Where(l => !string.IsNullOrEmpty(l))
             .ToArray();
-        var firstLine = lines.FirstOrDefault() ?? "Unknown";
+        var firstLine = lines.FirstOrDefault() ?? "";
         var fields = CliOutput.KeyValuePairs(statusText);
+
+        var low = statusText.ToLowerInvariant();
+        bool notActivated = low.Contains("not activated") || low.Contains("not logged in") || low.Contains("sign in");
+
+        var tunnel = TunnelStateParser.Parse(firstLine);
+        bool hasKnownField = fields.ContainsKey("location") || fields.ContainsKey("region")
+            || fields.ContainsKey("protocol in use") || fields.ContainsKey("protocol");
+        if (string.IsNullOrEmpty(firstLine) || (tunnel == TunnelState.Unknown && !hasKnownField && !notActivated))
+        {
+            return new ProviderStatus(
+                CliPath: cliPath,
+                Installed: true,
+                LoggedIn: false,
+                Detail: "Incompatible ExpressVPN CLI status output",
+                Tunnel: TunnelState.Unknown,
+                PublicIp: null,
+                Advisory: "ExpressVPN CLI returned empty or unrecognized status output. Check for an ExpressVPN update.",
+                AppVersion: appVersion,
+                AppPath: appPath,
+                ManagesSystemTunnel: true,
+                CliState: CliResolutionState.Incompatible);
+        }
 
         string? location = fields.TryGetValue("location", out var l1) ? l1
             : fields.TryGetValue("region", out var l2) ? l2
@@ -146,7 +168,6 @@ public sealed class ExpressVpnProvider : IVpnProvider
             if (!string.IsNullOrEmpty(slug)) location = slug;
         }
 
-        var tunnel = TunnelStateParser.Parse(firstLine);
         string stateLabel = tunnel switch
         {
             TunnelState.Connected => "Connected",
@@ -167,11 +188,11 @@ public sealed class ExpressVpnProvider : IVpnProvider
         return new ProviderStatus(
             CliPath: cliPath,
             Installed: true,
-            LoggedIn: true,
+            LoggedIn: !notActivated,
             Detail: string.Join(" · ", detailParts),
             Tunnel: tunnel,
             PublicIp: CliOutput.ExtractIpv4(vpnIpRaw),
-            Advisory: null,
+            Advisory: notActivated ? "Sign in inside the ExpressVPN app, then press Refresh." : null,
             AppVersion: appVersion,
             AppPath: appPath,
             ManagesSystemTunnel: true);
@@ -200,7 +221,12 @@ public sealed class ExpressVpnProvider : IVpnProvider
 
     public async Task<IReadOnlyList<ProtocolOption>> ProtocolOptionsAsync(CancellationToken ct = default)
     {
-        var list = new List<ProtocolOption>(BaseProtocols);
+        bool available = FindCliPath() is not null;
+        var availability = available ? ProtocolAvailability.LiveTunnel : ProtocolAvailability.Unavailable;
+        var list = BaseProtocols
+            .Select(p => p with { Availability = availability })
+            .ToList();
+        if (!available) return list;
         try
         {
             var help = await RunCliAsync(["--help"], 8.0, ct).ConfigureAwait(false);
@@ -228,7 +254,9 @@ public sealed class ExpressVpnProvider : IVpnProvider
                                 v,
                                 v == "amneziawg" ? "AmneziaWG" : char.ToUpperInvariant(v[0]) + v[1..],
                                 "Protocol reported by your installed ExpressVPN client.",
-                                Array.Empty<int>()));
+                                Array.Empty<int>(),
+                                Transport: v.Contains("tcp") ? RouteTransport.Tcp : RouteTransport.Udp,
+                                Availability: ProtocolAvailability.LiveTunnel));
                         }
                     }
                 }
@@ -271,17 +299,22 @@ public sealed class ExpressVpnProvider : IVpnProvider
         {
             var trimmed = raw.Trim();
             if (string.IsNullOrEmpty(trimmed)) continue;
-            var slug = trimmed.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
-            if (string.IsNullOrEmpty(slug) || slug.Equals("smart", StringComparison.OrdinalIgnoreCase)) continue;
+            var tokens = trimmed.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length != 1) continue;
+            var slug = tokens[0];
+            if (string.IsNullOrEmpty(slug)
+                || slug.Equals("smart", StringComparison.OrdinalIgnoreCase)
+                || slug.Contains(':')
+                || !char.IsAsciiLetter(slug[0])
+                || !slug.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '(' or ')'))
+            {
+                continue;
+            }
             if (!seen.Add(slug)) continue;
             list.Add(DescribeRegion(slug));
         }
 
-        return list
-            .OrderBy(l => l.Country, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.City, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.Node, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        return VpnLocation.NormalizeCatalog(list);
     }
 
     private sealed record CountryMatch(string Slug, string Name, string Code);
@@ -305,17 +338,26 @@ public sealed class ExpressVpnProvider : IVpnProvider
         Add("uk", "United Kingdom", "GB");
         Add("united-kingdom", "United Kingdom", "GB");
         Add("united-arab-emirates", "United Arab Emirates", "AE");
+        Add("turkey", "Turkey", "TR");
+        Add("turkiye", "Turkey", "TR");
         Add("south-korea", "South Korea", "KR");
         Add("south-africa", "South Africa", "ZA");
         Add("new-zealand", "New Zealand", "NZ");
         Add("isle-of-man", "Isle of Man", "IM");
         Add("hong-kong", "Hong Kong", "HK");
+        Add("macau", "Macau", "MO");
+        Add("macao", "Macau", "MO");
+        Add("china", "China", "CN");
+        Add("myanmar", "Myanmar", "MM");
         Add("costa-rica", "Costa Rica", "CR");
-        Add("czech-republic", "Czechia", "CZ");
+        Add("czech-republic", "Czech Republic", "CZ");
+        Add("czechia", "Czech Republic", "CZ");
         Add("bosnia-and-herzegovina", "Bosnia and Herzegovina", "BA");
         Add("north-macedonia", "North Macedonia", "MK");
         Add("sri-lanka", "Sri Lanka", "LK");
         Add("trinidad-and-tobago", "Trinidad and Tobago", "TT");
+        Add("saint-lucia", "Saint Lucia", "LC");
+        Add("st-lucia", "Saint Lucia", "LC");
         Add("dominican-republic", "Dominican Republic", "DO");
         Add("saudi-arabia", "Saudi Arabia", "SA");
 
@@ -338,7 +380,24 @@ public sealed class ExpressVpnProvider : IVpnProvider
 
     public static VpnLocation DescribeRegion(string region)
     {
-        var slug = region.Trim().ToLowerInvariant();
+        var original = region.Trim();
+        var slug = original.ToLowerInvariant();
+
+        if (slug.StartsWith("gaming-", StringComparison.Ordinal))
+        {
+            var label = PrettyPlace(slug);
+            return new VpnLocation(
+                Id: original,
+                City: label,
+                Node: original,
+                Country: "Special Regions",
+                CountryCode: "",
+                Continent: "",
+                IsPremium: false,
+                ConnectIdentifier: original,
+                ServerType: "standard");
+        }
+
         string suffix = "";
         int lastDash = slug.LastIndexOf('-');
         if (lastDash > 0 && lastDash < slug.Length - 1)
@@ -356,26 +415,32 @@ public sealed class ExpressVpnProvider : IVpnProvider
             if (slug == candidate.Slug || slug.StartsWith(candidate.Slug + "-", StringComparison.Ordinal))
             {
                 var rest = slug.Length == candidate.Slug.Length ? "" : slug[(candidate.Slug.Length + 1)..];
-                var city = PrettyPlace(rest);
-                string finalCity = string.IsNullOrEmpty(city)
-                    ? (string.IsNullOrEmpty(suffix) ? "" : $"Node #{suffix}")
-                    : (string.IsNullOrEmpty(suffix) ? city : $"{city} #{suffix}");
+                var cityBase = PrettyPlace(rest);
+                string finalCity = string.IsNullOrEmpty(cityBase)
+                    ? candidate.Name
+                    : (string.IsNullOrEmpty(suffix) ? cityBase : $"{cityBase} #{suffix}");
+                string finalNode = string.IsNullOrEmpty(suffix)
+                    ? (string.IsNullOrEmpty(cityBase) ? "" : original)
+                    : $"#{suffix} ({original})";
 
                 return new VpnLocation(
-                    Id: region,
+                    Id: original,
                     City: finalCity,
-                    Node: "",
+                    Node: finalNode,
                     Country: candidate.Name,
                     CountryCode: candidate.Code,
                     Continent: "",
-                    IsPremium: false);
+                    IsPremium: false,
+                    ConnectIdentifier: original,
+                    ServerType: "standard");
             }
         }
 
         var parts = slug.Split('-', StringSplitOptions.RemoveEmptyEntries);
         string fallbackCountry = PrettyPlace(parts.FirstOrDefault() ?? slug);
         string fallbackCity = PrettyPlace(string.Join(' ', parts.Skip(1)));
-        return new VpnLocation(region, fallbackCity, "", fallbackCountry, "", "", false);
+        if (string.IsNullOrEmpty(fallbackCity)) fallbackCity = fallbackCountry;
+        return new VpnLocation(original, fallbackCity, original, fallbackCountry, "", "", false, original, "standard");
     }
 
     private static string Slugify(string name) =>

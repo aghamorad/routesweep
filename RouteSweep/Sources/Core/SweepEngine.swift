@@ -10,134 +10,249 @@ struct BaselineSample: Codable, Sendable {
     var testedAt: Date = Date()
 }
 
-/// Drives a provider through a list of routes, one at a time.
-///
-/// Sequential by necessity: a VPN client holds one tunnel, so two connects
-/// cannot overlap without the second tearing down the first. Everything that
-/// varies between providers lives behind `VPNProvider`; what is left here is
-/// the timing, the polling and the ordering.
+/// Drives a provider through a list of routes, one at a time, with strict
+/// per-case accounting (`succeeded + failed + skipped + canceled + pending == scheduled`),
+/// explicit stop reasons, and race-free cancellation/teardown.
 @MainActor
 final class SweepEngine: ObservableObject {
 
     @Published private(set) var isRunning = false
+    @Published private(set) var isStopping = false
     @Published private(set) var phase: SweepPhase = .idle
     @Published private(set) var currentTarget: RouteTarget?
     @Published private(set) var results: [SweepResult] = []
-    @Published private(set) var completedCount = 0
-    @Published private(set) var totalCount = 0
+    @Published private(set) var accounting: SweepAccounting = .empty
+    @Published private(set) var stopReason: SweepStopReason?
     @Published private(set) var activity: String = ""
     @Published private(set) var baseline: BaselineSample?
     @Published private(set) var startedAt: Date?
     @Published var errorMessage: String?
 
-    /// Called once when a sweep ends, after the app has been returned to its
-    /// resting state. The flag is `true` when the sweep ran to the end and
-    /// `false` when the user stopped it part-way.
+    var completedCount: Int { accounting.processed }
+    var testedCount: Int { accounting.tested }
+    var totalCount: Int { accounting.scheduled }
+    var succeededCount: Int { accounting.succeeded }
+    var failedCount: Int { accounting.failed }
+    var skippedCount: Int { accounting.skipped }
+    var canceledCount: Int { accounting.canceled }
+
+    /// Called once when a sweep ends. `true` only when every scheduled route finished without cancellation/abort.
     var onFinish: ((Bool) -> Void)?
 
     private var task: Task<Void, Never>?
+    private var teardownTask: Task<Void, Never>?
     private var activeProvider: (any VPNProvider)?
+    private var activeRunID: UUID?
+    private var stopReasonPending: SweepStopReason?
+    private var isMeasuringBaseline = false
 
-    /// How often the tunnel state is re-read while waiting for it to settle.
-    private let pollInterval: Double = 0.25
+    /// Tunable poll interval (default 0.25s; deterministic unit tests may shorten it).
+    var pollInterval: Double = 0.25
+    /// Tunable inter-route pause for direct probes (default 0.10s; tests may shorten it).
+    var directInterRouteDelay: Double = 0.10
 
     // MARK: - Public control
 
+    @discardableResult
     func start(
         provider: any VPNProvider,
         targets: [RouteTarget],
         options: SweepOptions,
         probeHost: String,
         probeURL: String
-    ) {
-        guard !isRunning, !targets.isEmpty else { return }
+    ) -> Bool {
+        guard !isRunning, !isStopping, !targets.isEmpty else { return false }
 
+        // Deduplicate targets defensively so every scheduled case ID is strictly unique.
+        var seen = Set<String>()
+        let uniqueTargets = targets.filter { seen.insert($0.id).inserted }
+        guard !uniqueTargets.isEmpty else { return false }
+
+        let runID = UUID()
+        activeRunID = runID
+        isMeasuringBaseline = false
+        stopReasonPending = nil
+        stopReason = nil
         results = []
-        completedCount = 0
-        totalCount = targets.count
+        accounting = SweepAccounting(scheduled: uniqueTargets.count)
         errorMessage = nil
         startedAt = Date()
         isRunning = true
+        isStopping = false
 
-        let order = options.randomizeOrder ? targets.shuffled() : targets
+        let order = options.randomizeOrder ? uniqueTargets.shuffled() : uniqueTargets
 
         task = Task { [weak self] in
             guard let self else { return }
-            await self.run(provider: provider, targets: order,
-                           options: options, probeHost: probeHost, probeURL: probeURL)
+            await self.run(
+                runID: runID,
+                provider: provider,
+                targets: order,
+                options: options,
+                probeHost: probeHost,
+                probeURL: probeURL
+            )
         }
+        return true
     }
 
-    func stop() {
+    func stop(reason: SweepStopReason = .userCancelled) {
+        guard isRunning, !isStopping else { return }
+        if isMeasuringBaseline {
+            task?.cancel()
+            task = nil
+            activeRunID = nil
+            isMeasuringBaseline = false
+            isRunning = false
+            isStopping = false
+            phase = .idle
+            activity = ""
+            return
+        }
+        let runID = activeRunID
         let provider = activeProvider
         let managedTunnel = provider?.managesSystemTunnel ?? false
+
+        stopReasonPending = reason
+        isStopping = true
         task?.cancel()
         task = nil
-        isRunning = false
-        phase = .idle
         currentTarget = nil
 
-        guard managedTunnel, let provider else {
+        // Account for any remaining unrun targets immediately as canceled so invariant holds.
+        let remaining = accounting.pending
+        if remaining > 0 {
+            accounting.canceled += remaining
+        }
+        stopReason = reason
+
+        if !managedTunnel || provider == nil {
+            isRunning = false
+            isStopping = false
+            phase = .idle
             activeProvider = nil
-            activity = "Stopped"
+            activeRunID = nil
+            activity = reason.title
             onFinish?(false)
             return
         }
 
+        phase = .disconnecting
         activity = "Closing tunnel…"
-        Task { [weak self] in
+        teardownTask?.cancel()
+        teardownTask = Task { [weak self] in
             guard let self else { return }
-            await provider.disconnect()
+            if let provider {
+                await provider.disconnect()
+                _ = await self.waitForSettled(
+                    provider,
+                    target: .disconnected,
+                    timeout: 10,
+                    options: SweepOptions(),
+                    ignoreCancellation: true
+                )
+            }
+            guard self.activeRunID == runID else { return }
             self.activeProvider = nil
-            self.activity = "Stopped"
+            self.activeRunID = nil
+            self.isRunning = false
+            self.isStopping = false
+            self.phase = .idle
+            self.activity = reason.title
+            self.teardownTask = nil
             self.onFinish?(false)
         }
     }
 
-    private func finish(completed: Bool) {
+    /// Awaits any in-flight teardown (useful for deterministic tests and clean resume).
+    func waitForIdle() async {
+        if let t = task { await t.value }
+        if let td = teardownTask { await td.value }
+    }
+
+    private func finish(runID: UUID, completed: Bool, reason: SweepStopReason) {
+        guard activeRunID == runID else { return }
+        stopReason = reason
         isRunning = false
+        isStopping = false
         phase = .idle
         currentTarget = nil
+        activeProvider = nil
+        activeRunID = nil
         task = nil
+        activity = reason.title
         onFinish?(completed)
     }
 
     /// Measure the network with no tunnel up, so every route has a reference.
     func measureBaseline(probeHost: String, probeURL: String, options: SweepOptions) {
-        guard !isRunning else { return }
+        guard !isRunning, !isStopping else { return }
+        let runID = UUID()
+        activeRunID = runID
+        isMeasuringBaseline = true
         isRunning = true
         phase = .measuring
         activity = "Measuring this connection with no tunnel…"
 
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.isRunning = false; self.phase = .idle; self.activity = "" }
+            defer {
+                if self.activeRunID == runID {
+                    self.isMeasuringBaseline = false
+                    self.isRunning = false
+                    self.isStopping = false
+                    self.phase = .idle
+                    self.activity = ""
+                    self.activeRunID = nil
+                    self.task = nil
+                }
+            }
 
             let ping = await Probes.ping(host: probeHost, count: options.pingCount,
                                          timeout: options.connectTimeout)
             var sample = BaselineSample(
                 pingMs: ping?.avgMs, jitterMs: ping?.stddevMs, packetLoss: ping?.loss
             )
-            if options.runFetchProbe {
+            if options.runFetchProbe && !Task.isCancelled {
                 let fetch = await Probes.fetch(url: probeURL, timeout: 15)
                 sample.fetchSeconds = fetch?.seconds
                 sample.fetchSucceeded = fetch?.succeeded ?? false
             }
-            if !Task.isCancelled { self.baseline = sample }
+            if !Task.isCancelled && self.activeRunID == runID {
+                self.baseline = sample
+            }
         }
     }
 
     func clearResults() {
-        guard !isRunning else { return }
+        guard !isRunning, !isStopping else { return }
         results = []
-        completedCount = 0
-        totalCount = 0
+        accounting = .empty
+        stopReason = nil
+        errorMessage = nil
+        activity = ""
         currentTarget = nil
     }
 
     // MARK: - The sweep
 
+    private func recordResult(_ result: SweepResult, runID: UUID) {
+        guard activeRunID == runID else { return }
+        results.append(result)
+        switch result.outcome {
+        case .succeeded:
+            accounting.succeeded += 1
+        case .failed:
+            accounting.failed += 1
+        case .skipped:
+            accounting.skipped += 1
+        case .canceled:
+            accounting.canceled += 1
+        }
+    }
+
     private func run(
+        runID: UUID,
         provider: any VPNProvider,
         targets: [RouteTarget],
         options: SweepOptions,
@@ -150,54 +265,99 @@ final class SweepEngine: ObservableObject {
         // directly without touching the OS tunnel or disconnecting an active VPN.
         if !provider.managesSystemTunnel {
             for (index, target) in targets.enumerated() {
-                if Task.isCancelled { break }
+                if Task.isCancelled || activeRunID != runID { return }
                 currentTarget = target
                 activity = "Checking \(index + 1) of \(targets.count) · \(target.location.city)"
                 phase = .measuring
 
-                if let sample = await provider.probeDirectRoute(
+                var sample = await provider.probeDirectRoute(
                     target, options: options, probeHost: probeHost, probeURL: probeURL
-                ) {
-                    if Task.isCancelled { break }
-                    results.append(sample)
-                    completedCount = index + 1
-                }
+                ) ?? {
+                    var failed = SweepResult(target: target, verificationMode: .directReachability)
+                    failed.outcome = .failed
+                    failed.failureReason = "Probe returned no response for \(target.identifier)"
+                    return failed
+                }()
 
-                if Task.isCancelled { break }
-                if index < targets.count - 1 {
-                    try? await Task.sleep(nanoseconds: 120_000_000)
+                if Task.isCancelled || activeRunID != runID { return }
+
+                sample.verificationMode = .directReachability
+                if sample.outcome != .skipped && sample.outcome != .canceled {
+                    sample.outcome = sample.verdict == .failed ? .failed : .succeeded
+                }
+                recordResult(sample, runID: runID)
+
+                if Task.isCancelled || activeRunID != runID { return }
+                if directInterRouteDelay > 0, index < targets.count - 1 {
+                    try? await Task.sleep(nanoseconds: UInt64(directInterRouteDelay * 1_000_000_000))
                 }
             }
 
-            guard !Task.isCancelled else { return }
-            activity = "Finished"
-            activeProvider = nil
-            finish(completed: true)
+            guard !Task.isCancelled, activeRunID == runID else { return }
+            finish(runID: runID, completed: true, reason: .completed)
             return
         }
 
-        // Start from a known state; a tunnel left up by an earlier run would
-        // make the first connect a no-op and its timing meaningless.
-        await provider.disconnect()
-        _ = await waitForSettled(provider, target: .disconnected,
-                                 timeout: 12, options: options)
+        // Live-tunnel providers (Windscribe, ExpressVPN):
+        // Start from a clean disconnected state before timing connects.
+        phase = .disconnecting
+        activity = "Checking tunnel state…"
+        let initialState = await provider.tunnelState()
+        if Task.isCancelled || activeRunID != runID { return }
+
+        if initialState != .disconnected {
+            activity = "Closing existing tunnel…"
+            await provider.disconnect()
+            let settledDown = await waitForSettled(
+                provider, target: .disconnected, timeout: 12, options: options
+            )
+            if Task.isCancelled || activeRunID != runID { return }
+            if !settledDown {
+                let state = await provider.tunnelState()
+                if state != .disconnected {
+                    let msg = "\(provider.displayName) still reports \(state.rawValue) and did not disconnect cleanly, so the sweep did not start."
+                    errorMessage = msg
+                    accounting.skipped += accounting.pending
+                    finish(runID: runID, completed: false, reason: .disconnectFailed(msg))
+                    return
+                }
+            }
+        }
+
+        var terminalAbort: SweepStopReason? = nil
 
         for (index, target) in targets.enumerated() {
-            if Task.isCancelled { break }
+            if Task.isCancelled || activeRunID != runID { return }
 
             currentTarget = target
-            activity = "Route \(index + 1) of \(targets.count)"
+            activity = "Route \(index + 1) of \(targets.count) · \(target.location.city)"
             phase = .connecting
 
-            var result = SweepResult(target: target)
-            let failure = await sweep(provider: provider, target: target,
-                                      options: options, probeHost: probeHost,
-                                      probeURL: probeURL, into: &result)
+            var result = SweepResult(target: target, verificationMode: .authenticatedTunnel)
+            let outcome = await sweep(
+                provider: provider, target: target,
+                options: options, probeHost: probeHost,
+                probeURL: probeURL, into: &result
+            )
 
-            if Task.isCancelled { break }
-            result.failureReason = failure
-            results.append(result)
-            completedCount = index + 1
+            if Task.isCancelled || activeRunID != runID { return }
+
+            switch outcome {
+            case .succeeded:
+                result.outcome = result.verdict == .failed ? .failed : .succeeded
+                recordResult(result, runID: runID)
+            case .failed(let reason):
+                result.failureReason = reason
+                result.outcome = .failed
+                recordResult(result, runID: runID)
+            case .terminal(let stopReason):
+                result.failureReason = stopReason.detail
+                result.outcome = .failed
+                recordResult(result, runID: runID)
+                terminalAbort = stopReason
+            }
+
+            if terminalAbort != nil { break }
 
             phase = .cooling
             if options.cooldownSeconds > 0, index < targets.count - 1 {
@@ -205,18 +365,46 @@ final class SweepEngine: ObservableObject {
             }
         }
 
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, activeRunID == runID else { return }
 
         // Never leave the machine on a route the user did not pick.
         phase = .disconnecting
+        activity = "Closing test tunnel…"
         await provider.disconnect()
         _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
-        activity = "Finished"
-        activeProvider = nil
-        finish(completed: true)
+
+        guard !Task.isCancelled, activeRunID == runID else { return }
+
+        if let abort = terminalAbort {
+            let remaining = accounting.pending
+            if remaining > 0 {
+                accounting.skipped += remaining
+            }
+            errorMessage = abort.detail
+            finish(runID: runID, completed: false, reason: abort)
+            return
+        }
+
+        finish(runID: runID, completed: true, reason: .completed)
     }
 
-    /// Returns a failure description, or nil when the route came up.
+    private enum SingleRouteOutcome {
+        case succeeded
+        case failed(String)
+        case terminal(SweepStopReason)
+    }
+
+    private func classifyError(_ error: Error) -> SingleRouteOutcome {
+        let message = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        if CLIOutput.isAuthUnavailableError(message) {
+            return .terminal(.authUnavailable(message))
+        }
+        if CLIOutput.isDaemonUnavailableError(message) {
+            return .terminal(.daemonUnavailable(message))
+        }
+        return .failed(message)
+    }
+
     private func sweep(
         provider: any VPNProvider,
         target: RouteTarget,
@@ -224,51 +412,60 @@ final class SweepEngine: ObservableObject {
         probeHost: String,
         probeURL: String,
         into result: inout SweepResult
-    ) async -> String? {
+    ) async -> SingleRouteOutcome {
 
         do {
             try await provider.prepare(target)
+        } catch is CancellationError {
+            return .failed("Cancelled")
         } catch {
-            return (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            return classifyError(error)
         }
-        if Task.isCancelled { return "Cancelled" }
+        if Task.isCancelled { return .failed("Cancelled") }
 
         let started = Date()
         do {
             try await provider.beginConnect(target)
+        } catch is CancellationError {
+            return .failed("Cancelled")
         } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             result.connectSeconds = nil
-            return message
+            return classifyError(error)
         }
+        if Task.isCancelled { return .failed("Cancelled") }
 
         let connected = await waitForSettled(
             provider, target: .connected, timeout: options.connectTimeout, options: options
         )
+        if Task.isCancelled { return .failed("Cancelled") }
+
         if !connected {
             let state = await provider.tunnelState()
             result.connectSeconds = nil
-            return "Did not connect within \(Int(options.connectTimeout))s (state: \(state.rawValue))"
+            // Ensure a late-starting connect cannot bleed into the next target.
+            if state != .disconnected {
+                phase = .disconnecting
+                await provider.disconnect()
+                _ = await waitForSettled(provider, target: .disconnected, timeout: 8, options: options)
+            }
+            return .failed("Did not connect within \(Int(options.connectTimeout))s (state: \(state.rawValue))")
         }
 
         result.connectSeconds = Date().timeIntervalSince(started)
-        if Task.isCancelled { return "Cancelled" }
+        if Task.isCancelled { return .failed("Cancelled") }
 
-        // Give the interface a moment to take routes and DNS before probing,
-        // or the first packets race the tunnel and look like packet loss.
         if options.settleSeconds > 0 {
             try? await Task.sleep(nanoseconds: UInt64(options.settleSeconds * 1_000_000_000))
         }
-        if Task.isCancelled { return "Cancelled" }
+        if Task.isCancelled { return .failed("Cancelled") }
 
         phase = .measuring
-        if let ping = await Probes.ping(host: probeHost, count: options.pingCount,
-                                        timeout: 12) {
+        if let ping = await Probes.ping(host: probeHost, count: options.pingCount, timeout: 12) {
             result.pingMs = ping.received > 0 ? ping.avgMs : nil
             result.jitterMs = ping.stddevMs
             result.packetLoss = ping.loss
         }
-        if Task.isCancelled { return "Cancelled" }
+        if Task.isCancelled { return .failed("Cancelled") }
 
         if options.runFetchProbe {
             let fetch = await Probes.fetch(url: probeURL, timeout: 20)
@@ -276,62 +473,98 @@ final class SweepEngine: ObservableObject {
             result.fetchSucceeded = fetch?.succeeded ?? false
             result.exitIP = fetch?.exitIP
             result.exitCountry = fetch?.exitCountry
-            if !result.fetchSucceeded, result.pingMs == nil {
+            if !result.fetchSucceeded {
                 phase = .disconnecting
                 await provider.disconnect()
-                _ = await waitForSettled(provider, target: .disconnected,
-                                         timeout: 12, options: options)
-                return "Tunnel came up but carried no traffic"
+                _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
+                return .failed(result.pingMs == nil
+                    ? "Tunnel came up but carried no traffic"
+                    : "Tunnel answered ping but TLS page fetch failed")
             }
         } else {
-            // Without the fetch probe, ping is the only evidence available.
             result.fetchSucceeded = result.pingMs != nil && (result.packetLoss ?? 1) < 1.0
+            if !result.fetchSucceeded {
+                phase = .disconnecting
+                await provider.disconnect()
+                _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
+                return .failed("Tunnel came up but 100% of pings were lost")
+            }
         }
 
         phase = .disconnecting
         await provider.disconnect()
         _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
-        return nil
+        return .succeeded
     }
 
     // MARK: - Waiting
 
     /// Polls until the tunnel reports the state we want, or the deadline passes.
+    ///
+    /// Gives live VPN daemons a startup grace window before treating an initial
+    /// `disconnected` state as a failed connect, and tolerates transient `unknown`
+    /// CLI states during disconnect transitions so runs never cancel prematurely.
     private func waitForSettled(
         _ provider: any VPNProvider,
         target: TunnelState,
         timeout: Double,
-        options: SweepOptions
+        options: SweepOptions,
+        ignoreCancellation: Bool = false
     ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
+        let clampedTimeout = max(0.5, timeout)
+        let started = Date()
+        let deadline = started.addingTimeInterval(clampedTimeout)
+        let startupGrace = min(clampedTimeout * 0.5, 4.0)
+        var sawTransition = false
+        var consecutiveDisconnectedAfterTransition = 0
         var consecutiveUnknown = 0
+        var retriedDisconnect = false
+
         while Date() < deadline {
-            if Task.isCancelled { return false }
+            if !ignoreCancellation && Task.isCancelled { return false }
             let state = await provider.tunnelState()
+            if !ignoreCancellation && Task.isCancelled { return false }
+
             if state == target { return true }
+
             if state == .unknown {
                 consecutiveUnknown += 1
-                if consecutiveUnknown >= 8 { return false }
+                let elapsed = Date().timeIntervalSince(started)
+                if consecutiveUnknown >= 12 && elapsed >= min(clampedTimeout * 0.5, 4.0) {
+                    return false
+                }
             } else {
                 consecutiveUnknown = 0
             }
-            // A route that has fallen back to Disconnected will never reach
-            // Connected, so stop burning the deadline. Confirmed one poll
-            // later, because providers report Disconnected for a beat before
-            // they flip to Connecting.
-            if target == .connected, state == .disconnected,
-               await confirmStillDisconnected(provider) {
-                return false
+
+            if target == .connected {
+                if state == .connecting || state == .disconnecting {
+                    sawTransition = true
+                    consecutiveDisconnectedAfterTransition = 0
+                } else if state == .disconnected {
+                    let elapsed = Date().timeIntervalSince(started)
+                    if sawTransition {
+                        // Daemon started connecting and then fell back to Disconnected.
+                        consecutiveDisconnectedAfterTransition += 1
+                        if consecutiveDisconnectedAfterTransition >= 2 {
+                            return false
+                        }
+                    } else if elapsed >= startupGrace {
+                        // Never left Disconnected even after startup grace window.
+                        return false
+                    }
+                }
+            } else if target == .disconnected {
+                // If still connected halfway through disconnect wait, re-issue disconnect once.
+                let elapsed = Date().timeIntervalSince(started)
+                if !retriedDisconnect && state == .connected && elapsed >= clampedTimeout * 0.45 {
+                    retriedDisconnect = true
+                    await provider.disconnect()
+                }
             }
-            try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+
+            try? await Task.sleep(nanoseconds: UInt64(max(0.02, pollInterval) * 1_000_000_000))
         }
         return false
-    }
-
-    /// A single extra look, one poll later, to be sure the state really is
-    /// settled rather than mid-transition.
-    private func confirmStillDisconnected(_ provider: any VPNProvider) async -> Bool {
-        try? await Task.sleep(nanoseconds: UInt64(pollInterval * 2 * 1_000_000_000))
-        return await provider.tunnelState() == .disconnected
     }
 }

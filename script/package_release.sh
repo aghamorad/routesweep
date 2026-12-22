@@ -58,10 +58,14 @@ SOURCES=(
 # universal binary in a single pass unless it is driving an Xcode project.
 build_slice() {
   local arch="$1" out="$2"
+  local phys_root
+  phys_root="$(cd "$ROOT_DIR" && pwd -P)"
   echo "Compiling $arch..."
   "$SWIFTC" \
     -parse-as-library \
     -O \
+    -file-prefix-map "$ROOT_DIR=." \
+    -file-prefix-map "$phys_root=." \
     -sdk "$SDK" \
     -target "${arch}-apple-macosx${MIN_MACOS}" \
     -module-cache-path "$WORK_ROOT/ModuleCache-$arch" \

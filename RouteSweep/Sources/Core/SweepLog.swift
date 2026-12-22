@@ -1,13 +1,8 @@
 import Foundation
 
 /// The written record of a sweep: what worked, what did not, and where.
-///
-/// Everything lands in one markdown file that is appended to rather than
-/// replaced, so each sweep adds a dated section and the earlier ones stay
-/// readable. The file is for the user — the app only ever adds to it.
 enum SweepLog {
 
-    /// Adds `run` as a new section and returns the file it was written to.
     @discardableResult
     static func append(_ run: SweepRun) throws -> URL {
         let url = AppPaths.logFile
@@ -27,13 +22,8 @@ enum SweepLog {
     static let preamble = """
     # RouteSweep log
 
-    One section per sweep, oldest first. Each section gives the date and time,
-    the provider, and every route that was tried — country, city, and the
-    protocol and port it was reached over. The routes that carried traffic come
-    first, best first; the ones that did not are listed under them with the
-    reason.
-
-    This file is yours. Read it, keep it, delete it — the app only ever adds.
+    One section per sweep, oldest first. Direct checks record endpoint reachability
+    and latency (no tunnel traffic); live tunnel sweeps record verified tunnel traffic.
 
     ---
 
@@ -49,17 +39,20 @@ enum SweepLog {
                 ($0.target.location.country, $0.target.location.city)
                     < ($1.target.location.country, $1.target.location.city)
             }
+        let isDirectOnly = !run.results.isEmpty && run.results.allSatisfy { $0.verificationMode == .directReachability }
 
         var out = "## \(stamp(run.startedAt)) — \(run.provider.displayName)\n\n"
+        out += "**Verification mode:** \(isDirectOnly ? "Direct endpoint reachability (active VPN untouched)" : "Authenticated live tunnel")\n\n"
 
         if let best = worked.first {
             out += "**Best route:** \(describe(best))\n\n"
-            out += "**\(worked.count) of \(run.results.count)** routes carried traffic.\n\n"
+            out += isDirectOnly
+                ? "**\(worked.count) of \(run.results.count)** endpoints were directly reachable.\n\n"
+                : "**\(worked.count) of \(run.results.count)** routes carried verified traffic.\n\n"
         } else if run.results.isEmpty {
             out += "**No routes were tested.**\n\n"
         } else {
-            out += "**Nothing carried traffic.** All \(run.results.count) routes were tried "
-            out += "and none of them passed data.\n\n"
+            out += "**No working routes found.** Tested \(run.results.count) route(s).\n\n"
         }
 
         if let baseline = run.baseline, let ping = baseline.pingMs {
@@ -72,14 +65,14 @@ enum SweepLog {
 
         if !worked.isEmpty {
             out += "### Worked\n\n"
-            out += "| Time | Country | City | Node | Route | Connect | Ping | Jitter | Loss | Fetch | Exit |\n"
-            out += "|---|---|---|---|---|---|---|---|---|---|---|\n"
+            out += "| Time | Country | City | Node | Route | Mode | Connect | Ping | Jitter | Loss | Fetch | Endpoint/Exit |\n"
+            out += "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
             for r in worked {
                 let l = r.target.location
                 out += "| \(clock(r.testedAt)) | \(cell(l.country)) | \(cell(l.city)) "
-                out += "| \(cell(l.node)) | `\(r.target.routeLabel)` "
+                out += "| \(cell(l.node)) | `\(r.target.routeLabel)` | \(cell(r.verificationMode.label)) "
                 out += "| \(seconds(r.connectSeconds)) | \(ms(r.pingMs)) | \(ms(r.jitterMs)) "
-                out += "| \(percent(r.packetLoss)) | \(seconds(r.fetchSeconds)) "
+                out += "| \(percent(r.packetLoss)) | \(r.verificationMode == .directReachability ? "N/A (direct)" : seconds(r.fetchSeconds)) "
                 out += "| \(cell(exit(r))) |\n"
             }
             out += "\n"
@@ -93,15 +86,13 @@ enum SweepLog {
                 let l = r.target.location
                 out += "| \(clock(r.testedAt)) | \(cell(l.country)) | \(cell(l.city)) "
                 out += "| \(cell(l.node)) | `\(r.target.routeLabel)` "
-                out += "| \(cell(r.failureReason ?? "connected but carried no traffic")) |\n"
+                out += "| \(cell(r.failureReason ?? "failed verification")) |\n"
             }
             out += "\n"
         }
 
         return out
     }
-
-    // MARK: - Pieces
 
     private static func describe(_ r: SweepResult) -> String {
         let l = r.target.location
@@ -137,18 +128,17 @@ enum SweepLog {
     private static func clock(_ date: Date) -> String { clockFormatter.string(from: date) }
 
     private static func seconds(_ value: Double?) -> String {
-        value.map { String(format: "%.2f s", $0) } ?? ""
+        value.map { String(format: "%.2f s", $0) } ?? "—"
     }
 
     private static func ms(_ value: Double?) -> String {
-        value.map { "\(Int($0.rounded())) ms" } ?? ""
+        value.map { "\(Int($0.rounded())) ms" } ?? "—"
     }
 
     private static func percent(_ value: Double?) -> String {
-        value.map { String(format: "%.0f%%", $0 * 100) } ?? ""
+        value.map { String(format: "%.0f%%", $0 * 100) } ?? "—"
     }
 
-    /// A markdown table cell cannot contain a raw pipe or newline.
     private static func cell(_ value: String) -> String {
         let flat = value
             .replacingOccurrences(of: "\n", with: " ")

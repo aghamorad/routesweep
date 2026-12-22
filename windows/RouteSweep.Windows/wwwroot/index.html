@@ -1660,20 +1660,24 @@ function setSimpleDepth(depth) {
   renderAll();
 }
 
+function isProtocolTestable(p) {
+  return !p.availability || p.availability === 'DirectReachable' || p.availability === 'LiveTunnel';
+}
+
 function applySimplePreset() {
   const d = app.simpleDepth;
   app.granularity = d === 'quick' ? 'city' : 'datacenter';
-  const supported = new Set(app.protocols.map(p => p.id));
+  const supported = new Set(app.protocols.filter(isProtocolTestable).map(p => p.id));
 
   let wanted = d === 'quick'
-    ? ['tcp', 'wireguard', 'openvpntcp']
+    ? ['dausos', 'tcp', 'wireguard', 'lightwayudp', 'openvpntcp']
     : d === 'thorough'
-      ? ['tcp', 'udp', 'wireguard', 'openvpntcp', 'openvpnudp']
+      ? ['dausos', 'tcp', 'udp', 'wireguard', 'lightwayudp', 'lightwaytcp', 'openvpntcp', 'openvpnudp']
       : Array.from(supported);
 
   wanted = wanted.filter(x => supported.has(x));
-  if (d === 'quick' && app.provider === 'surfshark' && supported.has('openvpntcp')) {
-    wanted = ['openvpntcp'];
+  if (d === 'quick' && app.provider === 'surfshark' && supported.has('dausos')) {
+    wanted = ['dausos'];
   }
   app.selectedProtocols = new Set(wanted.length ? wanted : Array.from(supported));
 
@@ -1766,11 +1770,12 @@ function clearAdvServers() {
 }
 
 function toggleProtocol(id) {
+  const opt = app.protocols.find(p => p.id === id);
+  if (opt && !isProtocolTestable(opt)) return;
   if (app.selectedProtocols.has(id)) {
     app.selectedProtocols.delete(id);
   } else {
     app.selectedProtocols.add(id);
-    const opt = app.protocols.find(p => p.id === id);
     if (opt && opt.ports && opt.ports.length && !opt.ports.some(p => app.selectedPorts.has(p))) {
       app.selectedPorts.add(opt.ports[0]);
     }
@@ -2016,15 +2021,16 @@ function renderAdvancedProtocols() {
 
   const el = document.getElementById('advProtocolList');
   el.innerHTML = app.protocols.map(p => {
-    const on = app.selectedProtocols.has(p.id);
+    const testable = isProtocolTestable(p);
+    const on = testable && app.selectedProtocols.has(p.id);
     const portChips = (on && p.ports && p.ports.length)
       ? `<div class="pill-row" style="margin-top:4px">${p.ports.map(pt =>
           `<button class="pill-btn${app.selectedPorts.has(pt) ? ' active' : ''}" style="min-height:28px;padding:3px 9px;font-size:0.75rem" onclick="togglePort(${pt})">${pt}</button>`
         ).join('')}</div>`
       : '';
-    return `<div class="proto-item${on ? ' active' : ''}">
+    return `<div class="proto-item${on ? ' active' : ''}"${testable ? '' : ' style="opacity:0.65"'}>
       <label class="proto-head">
-        <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleProtocol(${jsStr(p.id)})" />
+        <input type="checkbox" ${on ? 'checked' : ''} ${testable ? '' : 'disabled'} onchange="toggleProtocol(${jsStr(p.id)})" />
         <span>${esc(p.title)}</span>
       </label>
       <div class="proto-note">${esc(p.note)}</div>
@@ -2317,14 +2323,16 @@ function sortResults(list, mode) {
 
 // --- Sweep Execution ---
 function handleRunOrStop() {
+  if (app.snapshot.isStopping) return;
   if (app.snapshot.isRunning) {
     stopSweep();
     return;
   }
-  if (app.managesSystemTunnel && app.activeVpn) {
+  if (app.managesSystemTunnel) {
     const display = { surfshark: 'Surfshark', windscribe: 'Windscribe', expressvpn: 'ExpressVPN' }[app.provider];
+    const activePrefix = app.activeVpn ? `${app.activeVpn} is connected right now and will be disconnected while testing. ` : '';
     document.getElementById('vpnGuardBody').textContent =
-      `${app.activeVpn} is connected right now. Running a live tunnel sweep on ${display} will temporarily disconnect it. Surfshark Direct Check tests servers without touching your active VPN.`;
+      `${activePrefix}Running a live tunnel sweep on ${display} connects and disconnects tunnels one by one. Surfshark Direct Check tests servers without touching your active VPN.`;
     openModal('vpnGuardModal');
     return;
   }

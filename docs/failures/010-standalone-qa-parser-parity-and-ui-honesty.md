@@ -1,0 +1,30 @@
+# Failure 010 — Standalone RouteSweep Parser Parity, CLI Rediscovery, Baseline Stop & Responsive Clipping
+
+## Summary
+An independent standalone QA pass against Pass-3 baseline `.build/candidate-pass3/RouteSweep.app` (SHA-256 `bbb6b777587b986a0e598c60a1655dbc372f421d84adb543389e5087f049f324`) and real local catalogs (`Surfshark 4.31.1` 177 clusters, `Windscribe 2.25.8` 199 bundled POPs + 6 live port lists, `ExpressVPN 14.3.1` 227 cached regions) reproduced nine concrete defects:
+
+1. **macOS `TunnelState.parse("Not connected")` returned `.connected`:** Pass 2 fixed Windows `TunnelStateParser.Parse`, leaving macOS `Models.swift` returning `.connected` whenever `ExpressVPNProvider.tunnelState()` fell back to `status` output `"Not connected"`.
+2. **Malformed/error CLI catalog outputs parsed as fake servers (macOS & Windows):** `ExpressVPNProvider.parseRegions` turned error prose (`Error: daemon not running`, `Please sign in...`, `Usage: ...`) into 3 fake servers; `WindscribeProvider.parseLocationsFromCLIText` turned warning/timestamp lines (`Warning - daemon not ready`, `2026-12-22 - connection failed`) into 2 fake POPs.
+3. **Windscribe port parser accepted error/version numbers & out-of-range integers:** `parseIntList` extracted `[404, 2, 25, 8, 99999, 0]` from error text and did not require exit code 0; Windows `WindscribeProvider` & `ExpressVpnProvider` also marked protocols `.LiveTunnel` even when CLI was absent and Windows `ExpressVpnProvider.ParseStatusText` omitted `"not activated"` / `"not logged in"` handling.
+4. **Windows Surfshark misclassified Luxembourg (`lu-ste`) & Stockholm (`se-sto`) as static IPs:** `host.Contains("-st")` matched city codes `-ste`/`-sto`, producing 139 standard / 38 static instead of the true 141 standard / 36 static (breaking macOS/Windows parity).
+5. **Unsupported Surfshark protocol silently probed TCP 443/1443 (macOS & Windows):** Passing an unknown protocol (e.g., `bogusproto`) to `probeDirectRoute` fell into `default: [443, 1443]` instead of skipping honestly.
+6. **`VPNClientLocator` rediscovery missed `Contents/Resources/bin`:** `VendorSigningPolicy.defaultAllowedSubdirs` allowed `Contents/Resources/bin`, so `validateOfficialCLIPath` returned `.verified` while `resolveValidatedCLI` (`findCLIInBundleOnly`) returned `.missing`.
+7. **Skipped-route progress parity & baseline stop collision:** `SweepEngine.completedCount` returned `accounting.tested` while `ResultsPanel` showed `accounting.processed`, causing `0 of 1` vs `1/1` on skipped targets; stopping a baseline run fired sweep `onFinish?(false)` and clobbered `stopReason`.
+8. **Stale cache & CLI failure states masked as "signed out" / normal loaded:** Windscribe/ExpressVPN cache fallbacks reported `.loaded` instead of `.degradedFallback(...)`; `SimpleMode.idleHint` and `ContentView.statusSummary` showed `"signed out"` / `"Sign in"` even when `cliState` was `.untrustedPathRejected`, `.incompatible`, `.stale`, or `.missing`; dismissing the banner hid catalog errors in `ConfigPanel` and `statusBar`.
+9. **Packaged GUI clipping, dark-mode contrast & novice copy issues:** Visual inspection of `900×700` screenshots revealed the `Asia` region chip clipped in half on the right edge, `Verdict` column pushed off-screen at `900×700`, low dark-mode contrast on disabled protocol chips, `"DAUSOS"` jargon in Simple Mode's next-step instructions, stale `"Popular"` copy in `GuidedTourOverlay`, and `ContentView` reading `UserDefaults.standard` / triggering live GitHub update checks even in isolated acceptance launches.
+
+## Root Cause
+- Parity fixes in Pass 2 were applied asymmetrically between Swift and C# (`TunnelState.parse`, `-st` substring check, ExpressVPN auth status, protocol availability when CLI missing).
+- Line-based CLI parsers lacked positive token/port validation against error/warning prose.
+- `findCLIInBundleOnly` maintained a hardcoded subdirectory list out of sync with `VendorSigningPolicy.defaultAllowedSubdirs`.
+- UI components assumed `!loggedIn` always meant signed out, hid `catalogMetadata.summaryLine` when `totalServers == 0`, and placed 5 region pills inside an un-indicated horizontal `ScrollView`.
+
+## Detection & Prevention
+- Aligned Swift & C# parsers (`TunnelState.parse`, strict slug & POP rejection of prose/timestamps, `parsePortList` `1...65535` + exit code 0 check, `-st\d+` regex fallback only when `type` is absent, honest `.skipped` on unsupported Surfshark protocols).
+- Aligned `findCLIInBundleOnly` directly to `policy.allowedRelativeSubdirs`; tracked `isMeasuringBaseline` and unified `completedCount` with `accounting.processed` (`testedCount` for `accounting.tested`).
+- Replaced clipped horizontal region strip with `FlowRow`, tightened Advanced table column minimums, boosted disabled protocol contrast, replaced Simple Mode `"DAUSOS"` instructions with plain copy, added Escape shortcut on tour, isolated `tourDoneKey`/update checks in `ContentView`, and hardened acceptance `NSWindow` teardown (`isReleasedWhenClosed = false`).
+- Added permanent regression tests `RS-18`–`RS-20` (`Tests/RouteSweepTests.swift`), 3 Windows Core tests (`windows/RouteSweep.Core.Tests/Program.cs`), packaged check `A5_parser_honesty_and_unsupported_proto` (`RouteSweepApp.swift`), and static guard in `script/check_harness.py`.
+
+## Evidence
+- Pre-fix reproducer (`AuditRepro.swift`) confirmed `TunnelState.parse("Not connected") == .connected`, 3 fake ExpressVPN error locations, 2 fake Windscribe error POPs, `[404, 2, 25, 8, 99999, 0]` ports, `Contents/Resources/bin` rediscovery `.missing`, skipped `completedCount=0` vs `processed=1`, and Windows `lu-ste`/`se-sto` static misclassification; Pass-3 `900×700` PNGs showed clipped `Asia` chip and off-screen `Verdict` column.
+- Post-fix verification: `script/check_harness.py`, `script/typecheck.sh`, `script/test.sh` (20/20), Windows `RouteSweep.Core.Tests` (32/32), `scan_ui_slop.py` (0 BAN / 0 WARN), signed isolated candidate `.build/candidate-pass4/RouteSweep.app`, fresh independent primary + relaunch packaged acceptance (exit 0, all checks PASS), and visual inspection of all 5 rendered Light/Dark `1200×780` & `900×700` PNGs.

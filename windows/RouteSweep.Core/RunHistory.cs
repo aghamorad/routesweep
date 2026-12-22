@@ -44,13 +44,15 @@ public static class RunHistory
     public static string ToCsv(SweepRun run)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("provider,location,node,country,protocol,port,connect_s,ping_ms,jitter_ms,packet_loss_pct,fetch_s,fetch_ok,exit_ip,exit_country,verdict,note");
+        sb.AppendLine("provider,verification_mode,outcome,location,node,country,protocol,port,connect_s,ping_ms,jitter_ms,packet_loss_pct,fetch_s,fetch_ok,resolved_or_exit_ip,exit_country,verdict,note");
 
         foreach (var r in run.Results)
         {
             string[] cols =
             [
                 run.Provider.DisplayName(),
+                r.VerificationMode.ToString(),
+                r.Outcome.ToString(),
                 r.Target.Location.City,
                 r.Target.Location.Node,
                 r.Target.Location.Country,
@@ -60,8 +62,8 @@ public static class RunHistory
                 Fmt(r.PingMs, "F1"),
                 Fmt(r.JitterMs, "F1"),
                 Fmt(r.PacketLoss.HasValue ? r.PacketLoss.Value * 100.0 : null, "F1"),
-                Fmt(r.FetchSeconds, "F2"),
-                r.FetchSucceeded ? "yes" : "no",
+                r.VerificationMode == VerificationMode.DirectReachability ? "" : Fmt(r.FetchSeconds, "F2"),
+                r.VerificationMode == VerificationMode.DirectReachability ? "n/a" : (r.FetchSucceeded ? "yes" : "no"),
                 r.ExitIp ?? "",
                 r.ExitCountry ?? "",
                 r.VerdictTitle,

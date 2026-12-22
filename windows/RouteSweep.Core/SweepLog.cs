@@ -42,20 +42,38 @@ public static class SweepLog
             .OrderBy(r => r.Score)
             .ToList();
         var failed = run.Results
-            .Where(r => r.Verdict == RouteVerdict.Failed)
+            .Where(r => r.Verdict == RouteVerdict.Failed && r.Outcome != RouteOutcome.Skipped && r.Outcome != RouteOutcome.Canceled)
             .OrderBy(r => r.Target.Location.Country, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.Target.Location.City, StringComparer.OrdinalIgnoreCase)
             .ToList();
+        var skippedOrCanceled = run.Results
+            .Where(r => r.Outcome is RouteOutcome.Skipped or RouteOutcome.Canceled)
+            .ToList();
+        bool isDirect = run.Results.Count > 0 && run.Results.All(r => r.VerificationMode == VerificationMode.DirectReachability);
+        int attempted = worked.Count + failed.Count;
 
         var sb = new StringBuilder();
         sb.AppendLine($"## {run.StartedAt.ToLocalTime():yyyy-MM-dd HH:mm} — {run.Provider.DisplayName()}");
         sb.AppendLine();
+        sb.AppendLine(isDirect
+            ? "_Mode: Direct endpoint reachability (TCP handshake + ping; active VPN untouched, no authenticated tunnel)._"
+            : "_Mode: Authenticated live tunnel verification (connect + ping + real page fetch)._");
+        sb.AppendLine();
+
+        if (!string.IsNullOrWhiteSpace(run.StopReason))
+        {
+            sb.AppendLine($"**Run note:** {run.StopReason}");
+            sb.AppendLine();
+        }
 
         if (worked.Count > 0)
         {
             sb.AppendLine($"**Best route:** {Describe(worked[0])}");
             sb.AppendLine();
-            sb.AppendLine($"**{worked.Count} of {run.Results.Count}** routes carried traffic.");
+            var suffix = skippedOrCanceled.Count > 0 ? $" ({skippedOrCanceled.Count} not run)" : "";
+            sb.AppendLine(isDirect
+                ? $"**{worked.Count} of {attempted}** tested endpoints responded directly{suffix}."
+                : $"**{worked.Count} of {attempted}** tested routes carried traffic{suffix}.");
             sb.AppendLine();
         }
         else if (run.Results.Count == 0)
@@ -65,7 +83,9 @@ public static class SweepLog
         }
         else
         {
-            sb.AppendLine($"**Nothing carried traffic.** All {run.Results.Count} routes were tried and none passed data.");
+            sb.AppendLine(isDirect
+                ? $"**No endpoints responded.** All {attempted} tested endpoints failed direct reachability checks."
+                : $"**Nothing carried traffic.** All {attempted} routes were tried and none passed data.");
             sb.AppendLine();
         }
 
@@ -80,17 +100,20 @@ public static class SweepLog
 
         if (worked.Count > 0)
         {
-            sb.AppendLine("### Worked");
+            sb.AppendLine(isDirect ? "### Worked (Direct Reachability)" : "### Worked");
             sb.AppendLine();
-            sb.AppendLine("| Time | Country | City | Node | Route | Connect | Ping | Jitter | Loss | Fetch | Exit |");
+            sb.AppendLine(isDirect
+                ? "| Time | Country | City | Node | Route | Handshake | Ping | Jitter | Loss | Fetch | Resolved IP |"
+                : "| Time | Country | City | Node | Route | Connect | Ping | Jitter | Loss | Fetch | Exit |");
             sb.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|");
             foreach (var r in worked)
             {
                 var l = r.Target.Location;
+                var fetchCol = r.VerificationMode == VerificationMode.DirectReachability ? "N/A (direct)" : Sec(r.FetchSeconds);
                 sb.AppendLine(
                     $"| {r.TestedAt.ToLocalTime():HH:mm:ss} | {Cell(l.Country)} | {Cell(l.City)} | {Cell(l.Node)} " +
                     $"| `{r.Target.RouteLabel}` | {Sec(r.ConnectSeconds)} | {Ms(r.PingMs)} | {Ms(r.JitterMs)} " +
-                    $"| {Pct(r.PacketLoss)} | {Sec(r.FetchSeconds)} | {Cell(ExitText(r))} |");
+                    $"| {Pct(r.PacketLoss)} | {fetchCol} | {Cell(ExitText(r))} |");
             }
             sb.AppendLine();
         }
@@ -106,7 +129,22 @@ public static class SweepLog
                 var l = r.Target.Location;
                 sb.AppendLine(
                     $"| {r.TestedAt.ToLocalTime():HH:mm:ss} | {Cell(l.Country)} | {Cell(l.City)} | {Cell(l.Node)} " +
-                    $"| `{r.Target.RouteLabel}` | {Cell(r.FailureReason ?? "connected but carried no traffic")} |");
+                    $"| `{r.Target.RouteLabel}` | {Cell(r.FailureReason ?? (isDirect ? "endpoint did not respond" : "connected but carried no traffic"))} |");
+            }
+            sb.AppendLine();
+        }
+
+        if (skippedOrCanceled.Count > 0)
+        {
+            sb.AppendLine("### Skipped or canceled");
+            sb.AppendLine();
+            sb.AppendLine("| Country | City | Node | Route | Outcome | Why |");
+            sb.AppendLine("|---|---|---|---|---|---|");
+            foreach (var r in skippedOrCanceled)
+            {
+                var l = r.Target.Location;
+                sb.AppendLine(
+                    $"| {Cell(l.Country)} | {Cell(l.City)} | {Cell(l.Node)} | `{r.Target.RouteLabel}` | {r.Outcome} | {Cell(r.FailureReason ?? "Not run")} |");
             }
             sb.AppendLine();
         }

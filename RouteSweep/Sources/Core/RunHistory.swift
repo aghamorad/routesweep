@@ -14,7 +14,6 @@ struct SweepRun: Codable, Identifiable, Sendable {
 
 enum RunHistory {
 
-    /// Keeps the file from growing without bound; older runs fall off the end.
     private static let maxRuns = 60
 
     static func load() -> [SweepRun] {
@@ -41,8 +40,8 @@ enum RunHistory {
     static func csv(for run: SweepRun) -> String {
         var rows = [[
             "provider", "location", "node", "country", "protocol", "port",
-            "connect_s", "ping_ms", "jitter_ms", "packet_loss_pct",
-            "fetch_s", "fetch_ok", "exit_ip", "exit_country", "verdict", "note",
+            "verification_mode", "outcome", "connect_s", "ping_ms", "jitter_ms", "packet_loss_pct",
+            "fetch_s", "fetch_ok", "endpoint_or_exit_ip", "exit_country", "verdict", "note",
         ]]
 
         for r in run.results {
@@ -53,12 +52,14 @@ enum RunHistory {
                 r.target.location.country,
                 r.target.proto,
                 r.target.port.map(String.init) ?? "",
+                r.verificationMode.rawValue,
+                r.outcome.rawValue,
                 num(r.connectSeconds, 2),
                 num(r.pingMs, 1),
                 num(r.jitterMs, 1),
                 num(r.packetLoss.map { $0 * 100 }, 1),
                 num(r.fetchSeconds, 2),
-                r.fetchSucceeded ? "yes" : "no",
+                r.verificationMode == .directReachability ? "n/a" : (r.fetchSucceeded ? "yes" : "no"),
                 r.exitIP ?? "",
                 r.exitCountry ?? "",
                 r.verdict.title,
@@ -80,7 +81,6 @@ enum RunHistory {
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
-    /// Suggests a filename next to the run, so a sweep lands somewhere findable.
     static func suggestedFileName(for run: SweepRun) -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd-HHmm"

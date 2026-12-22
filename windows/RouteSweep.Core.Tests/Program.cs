@@ -33,6 +33,17 @@ internal static class Program
         Run("10-Minute Lazy Mode strictly excludes Israel and fits 600s budget", TestLazyModePlanner);
         await RunAsync("Surfshark direct provider never manages system tunnel", TestSurfsharkSafetyInvariant);
         await RunAsync("SweepEngine instant stop & cancellation safety", TestSweepEngineCancellation);
+        Run("ExpressVPN connectIdentifier uses raw slug & unique IDs (no empty-city collision)", TestExpressVpnConnectIdentifierAndSlugs);
+        Run("Surfshark standard clusters sort before static IP & honest protocol availability", TestSurfsharkStandardBeforeStaticAndHonesty);
+        Run("Windscribe JSON normalizes US/Canada regions & deduplicates IDs", TestWindscribeJsonNormalization);
+        await RunAsync("SweepEngine accounting invariant on nil direct probe & cancel+resume", TestSweepEngineAccountingAndResume);
+        await RunAsync("SweepEngine startup grace prevents premature abort on slow connect", TestSweepEngineSlowConnectGrace);
+        await RunAsync("SweepEngine terminal auth error skips remaining targets cleanly", TestSweepEngineTerminalAuthAbort);
+        Run("Shared parity_fixture_v1.json matches across macOS & Windows + malformed/empty CLI states", TestSharedParityFixtureV1);
+        await RunAsync("SweepEngine delayed-last normal completion (NO Stop) + Stop zero-late-callback & resume", TestDelayedLastCompletionAndZeroLateCallbacks);
+        Run("Surfshark Luxembourg/Stockholm (-ste/-sto) stay standard (no false static classification)", TestSurfsharkNonStaticHyphenStRegression);
+        Run("Malformed CLI catalogs/ports rejected & ExpressVPN Not activated handled", TestMalformedCatalogPortsAndExpressAuth);
+        await RunAsync("Surfshark unsupported protocol skipped honestly instead of probing TCP", TestSurfsharkUnsupportedProtocolSkipped);
 
         Console.WriteLine("===============================================");
         Console.WriteLine($"Passed: {_passed}, Failed: {_failed}");
@@ -79,9 +90,11 @@ internal static class Program
         Assert(TunnelStateParser.Parse("Connected: Germany - Frankfurt") == TunnelState.Connected, "Connected");
         Assert(TunnelStateParser.Parse("Connected to germany-frankfurt-1") == TunnelState.Connected, "Connected to");
         Assert(TunnelStateParser.Parse("Disconnected") == TunnelState.Disconnected, "Disconnected");
+        Assert(TunnelStateParser.Parse("Not connected") == TunnelState.Disconnected, "Not connected -> Disconnected");
         Assert(TunnelStateParser.Parse("Connecting...") == TunnelState.Connecting, "Connecting");
         Assert(TunnelStateParser.Parse("Reconnecting") == TunnelState.Connecting, "Reconnecting");
         Assert(TunnelStateParser.Parse("Disconnecting") == TunnelState.Disconnecting, "Disconnecting");
+        Assert(TunnelStateParser.Parse("DisconnectingToReconnect") == TunnelState.Disconnecting, "DisconnectingToReconnect -> Disconnecting");
         Assert(TunnelStateParser.Parse("") == TunnelState.Unknown, "Empty -> Unknown");
     }
 
@@ -344,16 +357,237 @@ internal static class Program
         };
         var protos = new List<ProtocolOption>
         {
-            new("dausos", "Dausos", "", Array.Empty<int>()),
-            new("wireguard", "WireGuard", "", Array.Empty<int>()),
-            new("openvpntcp", "OpenVPN TCP", "", Array.Empty<int>()),
+            new("dausos", "Dausos", "", Array.Empty<int>(), RouteTransport.Tls, ProtocolAvailability.DirectReachable, 443),
+            new("wireguard", "WireGuard", "", Array.Empty<int>(), RouteTransport.Udp, ProtocolAvailability.RequiresTunnel, 51820),
+            new("openvpntcp", "OpenVPN TCP", "", Array.Empty<int>(), RouteTransport.Tcp, ProtocolAvailability.DirectReachable, 1443),
         };
         Assert(LazySweepPlanner.IsExcluded(locs[0]), "Israel (IL) must be excluded");
         var plan = LazySweepPlanner.Plan(locs, protos, managesSystemTunnel: false);
         Assert(!plan.CountryNames.Contains("Israel"), "Lazy plan must never contain Israel");
         Assert(!plan.DatacenterIds.Contains("il-tlv"), "Lazy plan must never contain Tel Aviv");
         Assert(plan.CountryNames.Count == 3, $"Expected 3 non-Israel countries, got {plan.CountryNames.Count}");
+        Assert(!plan.ProtocolIds.Contains("wireguard"), "Direct lazy plan must not include RequiresTunnel wireguard");
         Assert(plan.EstimatedSeconds <= 600.0, "Lazy plan must fit inside 600s budget");
+    }
+
+    private static void TestExpressVpnConnectIdentifierAndSlugs()
+    {
+        var raw = """
+            smart
+            armenia
+            algeria
+            turkey
+            czech-republic
+            bosnia-and-herzegovina
+            germany-frankfurt-1
+            germany-frankfurt-2
+            gaming-europe
+            """;
+        var locs = ExpressVpnProvider.ParseRegionsText(raw);
+        Assert(locs.Count == 8, $"Expected 8 non-smart regions, got {locs.Count}");
+        foreach (var loc in locs)
+        {
+            Assert(!string.IsNullOrEmpty(loc.ConnectId), $"ConnectId empty for {loc.Id}");
+            Assert(loc.ConnectId == loc.Id, $"ConnectId '{loc.ConnectId}' must equal raw slug '{loc.Id}'");
+            Assert(!string.IsNullOrEmpty(loc.City), $"City must be non-empty for {loc.Id}");
+        }
+        Assert(locs.Any(l => l.Id == "turkey" && l.Country == "Turkey" && l.CountryCode == "TR"), "turkey -> Turkey/TR");
+        Assert(locs.Any(l => l.Id == "czech-republic" && l.CountryCode == "CZ"), "czech-republic -> CZ");
+        Assert(locs.Any(l => l.Id == "bosnia-and-herzegovina" && l.CountryCode == "BA"), "bosnia-and-herzegovina -> BA");
+        Assert(locs.Any(l => l.Id == "gaming-europe" && l.Country == "Special Regions"), "gaming-europe -> Special Regions");
+
+        var protos = new List<ProtocolOption> { new("lightwayudp", "Lightway UDP", "", Array.Empty<int>(), RouteTransport.Udp, ProtocolAvailability.LiveTunnel) };
+        var targets = RouteTargetBuilder.Build(ProviderKind.ExpressVpn, locs, protos, locs.Select(l => l.Id).ToList(), perDatacenter: true, ["lightwayudp"], Array.Empty<int>());
+        Assert(targets.Count == 8, $"Expected 8 unique ExpressVPN targets, got {targets.Count}");
+        Assert(targets.Select(t => t.Id).Distinct().Count() == 8, "Every ExpressVPN target ID must be unique");
+    }
+
+    private static void TestSurfsharkStandardBeforeStaticAndHonesty()
+    {
+        const string json = """
+            [
+              {"country":"Germany","countryCode":"DE","location":"Frankfurt","connectionName":"de-fra-st001.prod.surfshark.com","type":"static"},
+              {"country":"Germany","countryCode":"DE","location":"Frankfurt","connectionName":"de-fra.prod.surfshark.com","type":"generic"},
+              {"country":"Germany","countryCode":"DE","location":"Frankfurt","connectionName":"de-fra.prod.surfshark.com","type":"generic"}
+            ]
+            """;
+        var locs = SurfsharkProvider.ParseClustersJson(json);
+        Assert(locs.Count == 2, $"Expected deduplicated 2 clusters, got {locs.Count}");
+        Assert(locs[0].Id == "de-fra.prod.surfshark.com" && locs[0].IsStandard, $"Standard cluster must sort first, got {locs[0].Id}");
+        Assert(locs[1].Id == "de-fra-st001.prod.surfshark.com" && locs[1].IsStatic, "Static cluster must sort after standard");
+
+        var prov = new SurfsharkProvider();
+        var protos = prov.ProtocolOptionsAsync().GetAwaiter().GetResult();
+        var wg = protos.First(p => p.Id == "wireguard");
+        var dausos = protos.First(p => p.Id == "dausos");
+        Assert(wg.Availability == ProtocolAvailability.RequiresTunnel, "Surfshark WireGuard must be RequiresTunnel");
+        Assert(dausos.Availability == ProtocolAvailability.DirectReachable, "Surfshark Dausos must be DirectReachable");
+
+        var targets = RouteTargetBuilder.Build(ProviderKind.Surfshark, locs, protos, ["DE|Frankfurt"], perDatacenter: false, ["dausos", "wireguard"], Array.Empty<int>());
+        Assert(targets.Count == 1 && targets[0].Identifier == "de-fra.prod.surfshark.com" && targets[0].Proto == "dausos",
+            $"City mode must pick standard cluster and filter out RequiresTunnel protocols, got {targets.Count}");
+    }
+
+    private static void TestWindscribeJsonNormalization()
+    {
+        const string json = """
+            {
+              "data": {
+                "locations": {
+                  "1": {
+                    "name": "US East",
+                    "country_code": "US",
+                    "continent": "NA",
+                    "pops": [
+                      {"name": "New York - Empire", "status": 1, "is_premium": 0},
+                      {"name": "New York - Empire", "status": 1, "is_premium": 0}
+                    ]
+                  },
+                  "2": {
+                    "name": "Canada East",
+                    "country_code": "CA",
+                    "continent": "NA",
+                    "pops": [
+                      {"name": "Toronto - Comfort Zone", "status": 1, "is_premium": 0}
+                    ]
+                  }
+                }
+              }
+            }
+            """;
+        var locs = WindscribeProvider.ParseLocationsJson(json);
+        Assert(locs.Count == 2, $"Expected 2 deduplicated Windscribe POPs, got {locs.Count}");
+        Assert(locs.Any(l => l.Country == "United States" && l.City == "New York" && l.Node == "Empire"), "US East normalized to United States");
+        Assert(locs.Any(l => l.Country == "Canada" && l.City == "Toronto"), "Canada East normalized to Canada");
+    }
+
+    private static async Task TestSweepEngineAccountingAndResume()
+    {
+        var engine = new SweepEngine();
+        var nilProv = new NilAndDirectFakeProvider();
+        var loc = new VpnLocation("de-fra.prod.surfshark.com", "Frankfurt", "de-fra.prod.surfshark.com", "Germany", "DE", "Europe", false);
+        var targets = new List<RouteTarget>
+        {
+            new(ProviderKind.Surfshark, loc, "ok.invalid", "dausos", null),
+            new(ProviderKind.Surfshark, loc, "nil.invalid", "dausos", null)
+        };
+        Assert(engine.Start(nilProv, targets, new SweepOptions(), "1.1.1.1", "https://example.com"), "Start direct run");
+        await engine.WaitForIdleAsync();
+        var snap = engine.GetSnapshot();
+        Assert(snap.Accounting.Scheduled == 2 && snap.Accounting.Succeeded == 1 && snap.Accounting.Failed == 1 && snap.Accounting.IsConsistent,
+            $"Accounting mismatch: {snap.Accounting}");
+        Assert(snap.Results.Count == 2, $"Nil direct probe must record failed result, got {snap.Results.Count}");
+
+        // Now test cancel + clean resume
+        var slow = new SlowFakeProvider();
+        var targets2 = Enumerable.Range(0, 4).Select(i => new RouteTarget(ProviderKind.Surfshark, loc, $"slow-{i}.invalid", "dausos", null)).ToList();
+        Assert(engine.Start(slow, targets2, new SweepOptions(), "1.1.1.1", "https://example.com"), "Start slow run");
+        await Task.Delay(80);
+        engine.Stop();
+        await engine.WaitForIdleAsync();
+        var afterStop = engine.GetSnapshot();
+        Assert(afterStop.Accounting.IsConsistent && afterStop.Accounting.Canceled > 0, $"Expected canceled accounting, got {afterStop.Accounting}");
+        Assert(afterStop.StopReason == "Stopped by user", $"Expected stop reason, got {afterStop.StopReason}");
+
+        Assert(engine.Start(nilProv, targets, new SweepOptions(), "1.1.1.1", "https://example.com"), "Resume immediately after Stop+WaitForIdle");
+        await engine.WaitForIdleAsync();
+        Assert(engine.GetSnapshot().Accounting.Succeeded == 1, "Resumed run must complete cleanly");
+    }
+
+    private static async Task TestSweepEngineSlowConnectGrace()
+    {
+        var prov = new SlowTransitionFakeProvider();
+        bool ok = await SweepEngine.WaitForSettledAsync(prov, TunnelState.Connected, 5.0, CancellationToken.None);
+        Assert(ok, "Slow initial Disconnected -> Connecting -> Connected transition must NOT abort at 500ms");
+    }
+
+    private static async Task TestSweepEngineTerminalAuthAbort()
+    {
+        var engine = new SweepEngine();
+        var prov = new AuthFailFakeProvider();
+        var loc = new VpnLocation("DE|Frankfurt|Castle", "Frankfurt", "Castle", "Germany", "DE", "Europe", false);
+        var targets = Enumerable.Range(0, 4)
+            .Select(i => new RouteTarget(ProviderKind.Windscribe, loc, $"node-{i}", "tcp", 443))
+            .ToList();
+
+        Assert(engine.Start(prov, targets, new SweepOptions { CooldownSeconds = 0 }, "1.1.1.1", "https://example.com"), "Start auth-fail run");
+        await engine.WaitForIdleAsync();
+        var snap = engine.GetSnapshot();
+        Assert(snap.Accounting.Scheduled == 4, "4 scheduled");
+        Assert(snap.Accounting.Failed == 1 && snap.Accounting.Skipped == 3 && snap.Accounting.IsConsistent,
+            $"Terminal auth error must fail 1 and skip remaining 3, got {snap.Accounting}");
+        Assert(snap.StopReason is not null && snap.StopReason.Contains("Authentication"), $"Expected auth stopReason, got {snap.StopReason}");
+    }
+
+    private sealed class NilAndDirectFakeProvider : IVpnProvider
+    {
+        public ProviderKind Kind => ProviderKind.Surfshark;
+        public string DisplayName => "FakeDirect";
+        public bool ManagesSystemTunnel => false;
+        public Task<ProviderStatus> ProbeStatusAsync(CancellationToken ct = default) => Task.FromResult(ProviderStatus.Unavailable(false));
+        public Task<IReadOnlyList<VpnLocation>> LoadLocationsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<VpnLocation>>(Array.Empty<VpnLocation>());
+        public Task<IReadOnlyList<ProtocolOption>> ProtocolOptionsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ProtocolOption>>(Array.Empty<ProtocolOption>());
+        public Task<int> RefreshLocationsAsync(CancellationToken ct = default) => Task.FromResult(0);
+        public Task PrepareAsync(RouteTarget target, CancellationToken ct = default) => Task.CompletedTask;
+        public Task BeginConnectAsync(RouteTarget target, CancellationToken ct = default) => Task.CompletedTask;
+        public Task DisconnectAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task<TunnelState> TunnelStateAsync(CancellationToken ct = default) => Task.FromResult(TunnelState.Disconnected);
+        public Task<SweepResult?> ProbeDirectRouteAsync(RouteTarget target, SweepOptions options, string probeHost, string probeUrl, CancellationToken ct = default)
+        {
+            if (target.Identifier.StartsWith("nil.")) return Task.FromResult<SweepResult?>(null);
+            return Task.FromResult<SweepResult?>(new SweepResult
+            {
+                Target = target,
+                VerificationMode = VerificationMode.DirectReachability,
+                DirectReachable = true,
+                ConnectSeconds = 0.08,
+                PingMs = 42.0,
+                PacketLoss = 0.0,
+                Outcome = RouteOutcome.Succeeded
+            });
+        }
+    }
+
+    private sealed class SlowTransitionFakeProvider : IVpnProvider
+    {
+        private int _polls;
+        public ProviderKind Kind => ProviderKind.Windscribe;
+        public string DisplayName => "SlowTrans";
+        public bool ManagesSystemTunnel => true;
+        public Task<ProviderStatus> ProbeStatusAsync(CancellationToken ct = default) => Task.FromResult(ProviderStatus.Unavailable(true));
+        public Task<IReadOnlyList<VpnLocation>> LoadLocationsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<VpnLocation>>(Array.Empty<VpnLocation>());
+        public Task<IReadOnlyList<ProtocolOption>> ProtocolOptionsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ProtocolOption>>(Array.Empty<ProtocolOption>());
+        public Task<int> RefreshLocationsAsync(CancellationToken ct = default) => Task.FromResult(0);
+        public Task PrepareAsync(RouteTarget target, CancellationToken ct = default) => Task.CompletedTask;
+        public Task BeginConnectAsync(RouteTarget target, CancellationToken ct = default) => Task.CompletedTask;
+        public Task DisconnectAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task<TunnelState> TunnelStateAsync(CancellationToken ct = default)
+        {
+            _polls++;
+            if (_polls <= 4) return Task.FromResult(TunnelState.Disconnected); // ~0.8s still disconnected
+            if (_polls <= 6) return Task.FromResult(TunnelState.Connecting);
+            return Task.FromResult(TunnelState.Connected);
+        }
+        public Task<SweepResult?> ProbeDirectRouteAsync(RouteTarget target, SweepOptions options, string probeHost, string probeUrl, CancellationToken ct = default)
+            => Task.FromResult<SweepResult?>(null);
+    }
+
+    private sealed class AuthFailFakeProvider : IVpnProvider
+    {
+        public ProviderKind Kind => ProviderKind.Windscribe;
+        public string DisplayName => "AuthFail";
+        public bool ManagesSystemTunnel => true;
+        public Task<ProviderStatus> ProbeStatusAsync(CancellationToken ct = default) => Task.FromResult(ProviderStatus.Unavailable(true));
+        public Task<IReadOnlyList<VpnLocation>> LoadLocationsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<VpnLocation>>(Array.Empty<VpnLocation>());
+        public Task<IReadOnlyList<ProtocolOption>> ProtocolOptionsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ProtocolOption>>(Array.Empty<ProtocolOption>());
+        public Task<int> RefreshLocationsAsync(CancellationToken ct = default) => Task.FromResult(0);
+        public Task PrepareAsync(RouteTarget target, CancellationToken ct = default) => Task.CompletedTask;
+        public Task BeginConnectAsync(RouteTarget target, CancellationToken ct = default)
+            => throw new ProcessRunException("Not logged in — please sign in inside Windscribe");
+        public Task DisconnectAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task<TunnelState> TunnelStateAsync(CancellationToken ct = default) => Task.FromResult(TunnelState.Disconnected);
+        public Task<SweepResult?> ProbeDirectRouteAsync(RouteTarget target, SweepOptions options, string probeHost, string probeUrl, CancellationToken ct = default)
+            => Task.FromResult<SweepResult?>(null);
     }
 
     private sealed class SlowFakeProvider : IVpnProvider
@@ -374,5 +608,216 @@ internal static class Program
             await Task.Delay(5000, ct);
             return new SweepResult { Target = target, FetchSucceeded = true, PingMs = 40 };
         }
+    }
+
+    private static string FindParityFixturePath()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "Tests", "Fixtures", "parity_fixture_v1.json");
+            if (File.Exists(candidate)) return candidate;
+            dir = dir.Parent;
+        }
+        throw new FileNotFoundException("Could not locate shared Tests/Fixtures/parity_fixture_v1.json");
+    }
+
+    private static void TestSharedParityFixtureV1()
+    {
+        var path = FindParityFixturePath();
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        var root = doc.RootElement;
+        Assert(root.GetProperty("schemaVersion").GetInt32() == 1, "schemaVersion == 1");
+
+        // Surfshark parity
+        var ss = root.GetProperty("surfshark");
+        var ssLocs = SurfsharkProvider.ParseClustersJson(ss.GetProperty("clustersJson").GetRawText());
+        Assert(ssLocs.Count == ss.GetProperty("expectedClusterCount").GetInt32(), $"SS clusters={ssLocs.Count}");
+        Assert(ssLocs.Count(l => l.IsStandard) == ss.GetProperty("expectedStandardCount").GetInt32(), "SS standard count");
+        Assert(ssLocs.Count(l => l.IsStatic) == ss.GetProperty("expectedStaticCount").GetInt32(), "SS static count");
+        Assert(ssLocs.Select(l => $"{l.CountryCode}|{l.City}").Distinct().Count() == ss.GetProperty("expectedCityCount").GetInt32(), "SS city count");
+        var fraFirst = ssLocs.First(l => l.City == "Frankfurt");
+        Assert(fraFirst.Id == ss.GetProperty("expectedFrankfurtCityRepresentative").GetString(), $"Frankfurt rep={fraFirst.Id}");
+
+        var ssProtos = new SurfsharkProvider().ProtocolOptionsAsync().GetAwaiter().GetResult();
+        foreach (var p in ssProtos.Where(x => x.Availability == ProtocolAvailability.DirectReachable))
+        {
+            Assert(!p.Title.Contains("protocol test", StringComparison.OrdinalIgnoreCase), $"Misleading direct title: {p.Title}");
+        }
+
+        // Windscribe parity + legacy/new/malformed/empty CLI status
+        var ws = root.GetProperty("windscribe");
+        var wsJson = WindscribeProvider.ParseLocationsJson(ws.GetProperty("locationsJson").GetRawText());
+        Assert(wsJson.Count == ws.GetProperty("expectedJsonPopCount").GetInt32(), $"WS json={wsJson.Count}");
+        var wsCli = WindscribeProvider.ParseLocationsFromCliText(ws.GetProperty("cliLocationsNew").GetString()!);
+        Assert(wsCli.Count == ws.GetProperty("expectedCliPopCount").GetInt32(), $"WS cli={wsCli.Count}");
+
+        var wsLegacy = WindscribeProvider.ParseStatusText(ws.GetProperty("cliStatusLegacy").GetString()!, "windscribe-cli.exe");
+        Assert(wsLegacy.LoggedIn && wsLegacy.Tunnel == TunnelState.Disconnected && wsLegacy.IsDrivable, "WS legacy");
+        var wsNew = WindscribeProvider.ParseStatusText(ws.GetProperty("cliStatusNew2258").GetString()!, "windscribe-cli.exe");
+        Assert(wsNew.LoggedIn && wsNew.Tunnel == TunnelState.Connected && wsNew.PublicIp == "198.51.100.20", "WS 2.25.8+");
+        var wsMalformed = WindscribeProvider.ParseStatusText(ws.GetProperty("cliStatusMalformed").GetString()!, "windscribe-cli.exe");
+        Assert(wsMalformed.CliState == CliResolutionState.Incompatible && !wsMalformed.IsDrivable, "WS malformed must be Incompatible & non-drivable");
+        var wsEmpty = WindscribeProvider.ParseStatusText(ws.GetProperty("cliStatusEmpty").GetString()!, "windscribe-cli.exe");
+        Assert(wsEmpty.CliState == CliResolutionState.Incompatible && !wsEmpty.IsDrivable, "WS empty must be Incompatible & non-drivable");
+
+        // ExpressVPN parity + new/disconnected/malformed/empty CLI status
+        var ev = root.GetProperty("expressvpn");
+        var evLocs = ExpressVpnProvider.ParseRegionsText(ev.GetProperty("regionsRaw").GetString()!);
+        Assert(evLocs.Count == ev.GetProperty("expectedRegionCount").GetInt32(), $"EV regions={evLocs.Count}");
+        var evNew = ExpressVpnProvider.ParseStatusText(ev.GetProperty("statusNew1431").GetString()!, "expressvpnctl.exe");
+        Assert(evNew.Tunnel == TunnelState.Connected && evNew.IsDrivable, "EV 14.3.1 connected");
+        var evDisc = ExpressVpnProvider.ParseStatusText(ev.GetProperty("statusDisconnected").GetString()!, "expressvpnctl.exe");
+        Assert(evDisc.Tunnel == TunnelState.Disconnected && evDisc.IsDrivable, "EV disconnected");
+        var evMalformed = ExpressVpnProvider.ParseStatusText(ev.GetProperty("statusMalformed").GetString()!, "expressvpnctl.exe");
+        Assert(evMalformed.CliState == CliResolutionState.Incompatible && !evMalformed.IsDrivable, "EV malformed must be Incompatible");
+        var evEmpty = ExpressVpnProvider.ParseStatusText(ev.GetProperty("statusEmpty").GetString()!, "expressvpnctl.exe");
+        Assert(evEmpty.CliState == CliResolutionState.Incompatible && !evEmpty.IsDrivable, "EV empty must be Incompatible");
+
+        // Plan parity
+        var plan = root.GetProperty("parityPlan");
+        var planLocs = new List<VpnLocation>();
+        foreach (var el in plan.GetProperty("windscribeLocations").EnumerateArray())
+        {
+            planLocs.Add(new VpnLocation(
+                el.GetProperty("id").GetString()!,
+                el.GetProperty("city").GetString()!,
+                el.GetProperty("node").GetString()!,
+                el.GetProperty("country").GetString()!,
+                el.GetProperty("countryCode").GetString()!,
+                el.GetProperty("continent").GetString()!,
+                el.GetProperty("isPremium").GetBoolean()));
+        }
+        var protos = new List<ProtocolOption>
+        {
+            new("tcp", "TCP", "", [443, 80], RouteTransport.Tcp, ProtocolAvailability.LiveTunnel),
+            new("ikev2", "IKEv2", "", [500], RouteTransport.Ikev2, ProtocolAvailability.LiveTunnel)
+        };
+        var cityTargets = RouteTargetBuilder.Build(ProviderKind.Windscribe, planLocs, protos, ["DE|Frankfurt"], perDatacenter: false, ["tcp", "ikev2"], [443]);
+        Assert(cityTargets.Count == plan.GetProperty("expectedCityTcp443Count").GetInt32(), "Parity plan city count");
+        var dcTargets = RouteTargetBuilder.Build(ProviderKind.Windscribe, planLocs, protos, ["DE|Frankfurt|Castle", "DE|Frankfurt|Wurstchen"], perDatacenter: true, ["tcp"], [443, 80]);
+        Assert(dcTargets.Count == plan.GetProperty("expectedDatacenterTcp443And80Count").GetInt32(), "Parity plan DC count");
+    }
+
+    private sealed class DelayedLastFakeProvider : IVpnProvider
+    {
+        public string? DelayedTargetId { get; set; }
+        public int DelayMs { get; set; } = 260;
+        public ProviderKind Kind => ProviderKind.Surfshark;
+        public string DisplayName => "DelayedLast";
+        public bool ManagesSystemTunnel => false;
+        public Task<ProviderStatus> ProbeStatusAsync(CancellationToken ct = default) => Task.FromResult(ProviderStatus.Unavailable(false));
+        public Task<IReadOnlyList<VpnLocation>> LoadLocationsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<VpnLocation>>(Array.Empty<VpnLocation>());
+        public Task<IReadOnlyList<ProtocolOption>> ProtocolOptionsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ProtocolOption>>(Array.Empty<ProtocolOption>());
+        public Task<int> RefreshLocationsAsync(CancellationToken ct = default) => Task.FromResult(0);
+        public Task PrepareAsync(RouteTarget target, CancellationToken ct = default) => Task.CompletedTask;
+        public Task BeginConnectAsync(RouteTarget target, CancellationToken ct = default) => Task.CompletedTask;
+        public Task DisconnectAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task<TunnelState> TunnelStateAsync(CancellationToken ct = default) => Task.FromResult(TunnelState.Disconnected);
+        public async Task<SweepResult?> ProbeDirectRouteAsync(RouteTarget target, SweepOptions options, string probeHost, string probeUrl, CancellationToken ct = default)
+        {
+            if (target.Id == DelayedTargetId)
+                await Task.Delay(DelayMs, ct);
+            else
+                await Task.Delay(20, ct);
+            ct.ThrowIfCancellationRequested();
+            return new SweepResult
+            {
+                Target = target,
+                VerificationMode = VerificationMode.DirectReachability,
+                DirectReachable = true,
+                ConnectSeconds = 0.08,
+                PingMs = 38.0,
+                PacketLoss = 0.0,
+                Outcome = RouteOutcome.Succeeded
+            };
+        }
+    }
+
+    private static async Task TestDelayedLastCompletionAndZeroLateCallbacks()
+    {
+        var engine = new SweepEngine();
+        var loc = new VpnLocation("de-fra.prod.surfshark.com", "Frankfurt", "de-fra.prod.surfshark.com", "Germany", "DE", "Europe", false);
+        var targets = new List<RouteTarget>
+        {
+            new(ProviderKind.Surfshark, loc, "t1.invalid", "dausos", null),
+            new(ProviderKind.Surfshark, loc, "t2.invalid", "dausos", null),
+            new(ProviderKind.Surfshark, loc, "t3-delayed.invalid", "dausos", null)
+        };
+        var prov = new DelayedLastFakeProvider { DelayedTargetId = targets[2].Id, DelayMs = 260 };
+
+        // Positive lifecycle: NO Stop -> completes naturally and includes delayed 3rd result
+        Assert(engine.Start(prov, targets, new SweepOptions(), "1.1.1.1", "https://example.invalid"), "Start delayed-last run");
+        await engine.WaitForIdleAsync();
+        var done = engine.GetSnapshot();
+        Assert(!done.IsRunning && !done.IsStopping, "Must be idle after natural completion");
+        Assert(done.StopReason is null, $"Natural completion must not have error/cancel stopReason, got: {done.StopReason}");
+        Assert(done.Results.Count == 3 && done.Results.Any(r => r.Target.Id == targets[2].Id), "Final results must include delayed last target");
+        Assert(done.Accounting.Scheduled == 3 && done.Accounting.Succeeded == 3 && done.Accounting.IsConsistent, $"Expected 3/3 succeeded, got {done.Accounting}");
+
+        // Negative lifecycle: explicit Stop -> zero late callbacks + zero retained locks + immediate new run
+        var slow = new SlowFakeProvider();
+        var slowTargets = Enumerable.Range(0, 4)
+            .Select(i => new RouteTarget(ProviderKind.Surfshark, loc, $"slow-{i}.invalid", "dausos", null))
+            .ToList();
+        Assert(engine.Start(slow, slowTargets, new SweepOptions(), "1.1.1.1", "https://example.invalid"), "Start slow run for stop test");
+        await Task.Delay(100);
+        engine.Stop();
+        await engine.WaitForIdleAsync();
+        var atStop = engine.GetSnapshot();
+        Assert(!atStop.IsRunning && !atStop.IsStopping && atStop.StopReason == "Stopped by user", $"Unexpected stop snapshot: {atStop.StopReason}");
+        int countAtStop = atStop.Results.Count;
+        await Task.Delay(250);
+        Assert(engine.GetSnapshot().Results.Count == countAtStop, "Zero late callbacks allowed after Stop");
+
+        // Immediate new run succeeds
+        Assert(engine.Start(prov, targets.Take(2).ToList(), new SweepOptions(), "1.1.1.1", "https://example.invalid"), "Immediate resume after Stop");
+        await engine.WaitForIdleAsync();
+        var resumed = engine.GetSnapshot();
+        Assert(resumed.Results.Count == 2 && resumed.Accounting.Succeeded == 2 && resumed.StopReason is null, "Resumed run must complete cleanly");
+    }
+
+    private static void TestSurfsharkNonStaticHyphenStRegression()
+    {
+        const string json = """
+            [
+              {"country":"Luxembourg","countryCode":"LU","location":"Luxembourg","connectionName":"lu-ste.prod.surfshark.com","type":"generic"},
+              {"country":"Sweden","countryCode":"SE","location":"Stockholm","connectionName":"se-sto.prod.surfshark.com","type":"generic"},
+              {"country":"Germany","countryCode":"DE","location":"Frankfurt","connectionName":"de-fra-st001.prod.surfshark.com","type":"static"}
+            ]
+            """;
+        var locs = SurfsharkProvider.ParseClustersJson(json);
+        Assert(locs.Count == 3, $"Expected 3 clusters, got {locs.Count}");
+        Assert(locs.First(l => l.Id == "lu-ste.prod.surfshark.com").IsStandard, "lu-ste must remain standard (not static)");
+        Assert(locs.First(l => l.Id == "se-sto.prod.surfshark.com").IsStandard, "se-sto must remain standard (not static)");
+        Assert(locs.First(l => l.Id == "de-fra-st001.prod.surfshark.com").IsStatic, "de-fra-st001 must be static");
+    }
+
+    private static void TestMalformedCatalogPortsAndExpressAuth()
+    {
+        var evErr = ExpressVpnProvider.ParseRegionsText("Error: daemon not running\nPlease sign in to ExpressVPN\nUsage: expressvpnctl get regions\n");
+        Assert(evErr.Count == 0, $"ExpressVPN error text must yield 0 regions, got {evErr.Count}");
+        var evValid = ExpressVpnProvider.ParseRegionsText("usa-st.-louis\nindia-(via-uk)\ngaming-europe\n");
+        Assert(evValid.Count == 3, $"Valid ExpressVPN slugs must parse, got {evValid.Count}");
+
+        var wsErr = WindscribeProvider.ParseLocationsFromCliText("Warning - daemon not ready\n2026-12-22 - connection failed\n");
+        Assert(wsErr.Count == 0, $"Windscribe error text must yield 0 POPs, got {wsErr.Count}");
+
+        Assert(CliOutput.ParsePortList("Error 404: unknown protocol on v2.25.8").Count == 0, "Error text must not parse as ports");
+        Assert(CliOutput.ParsePortList("0, 70000").Count == 0, "Out-of-range ports must be rejected");
+        var goodPorts = CliOutput.ParsePortList("443, 80, 53, 123, 1194, 65142");
+        Assert(goodPorts.SequenceEqual([443, 80, 53, 123, 1194, 65142]), "Valid Windscribe ports must parse");
+
+        var notAct = ExpressVpnProvider.ParseStatusText("Not activated\nPlease sign in", "expressvpnctl.exe");
+        Assert(!notAct.LoggedIn && !notAct.IsDrivable && notAct.Advisory is not null, "ExpressVPN Not activated must be loggedOut with advisory");
+    }
+
+    private static async Task TestSurfsharkUnsupportedProtocolSkipped()
+    {
+        var loc = new VpnLocation("de-fra.prod.surfshark.com", "Frankfurt", "de-fra.prod.surfshark.com", "Germany", "DE", "Europe", false);
+        var bogus = new RouteTarget(ProviderKind.Surfshark, loc, "de-fra.prod.surfshark.com", "bogusproto", null);
+        var res = await new SurfsharkProvider().ProbeDirectRouteAsync(bogus, new SweepOptions(), "1.1.1.1", "https://example.invalid");
+        Assert(res is not null && res.Outcome == RouteOutcome.Skipped && (res.FailureReason?.Contains("Unsupported protocol") ?? false),
+            $"Unsupported Surfshark protocol must be skipped honestly, got {res?.Outcome} / {res?.FailureReason}");
     }
 }

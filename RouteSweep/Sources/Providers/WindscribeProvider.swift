@@ -5,8 +5,7 @@ struct WindscribeProvider: VPNProvider {
     let kind: ProviderKind = .windscribe
     let displayName = "Windscribe"
 
-    /// Ports to offer if the client cannot be asked. Mirrors what
-    /// `windscribe-cli ports <protocol>` returns on v2.24.12.
+    /// Fallback ports mirroring `windscribe-cli ports <protocol>` on v2.25.8.
     private static let fallbackPorts: [String: [Int]] = [
         "wireguard": [443, 80, 53, 123, 1194, 65142],
         "ikev2": [500],
@@ -19,13 +18,24 @@ struct WindscribeProvider: VPNProvider {
     private static let protocolOrder = ["wireguard", "ikev2", "udp", "tcp", "stealth", "wstunnel"]
 
     private static let protocolNotes: [String: String] = [
-        "wireguard": "Fastest, least overhead — and the first thing an ISP will fingerprint.",
-        "ikev2": "Fixed on port 500. Hard to move out of the way of a block.",
-        "udp": "OpenVPN over UDP. Quick, but a dead-silent protocol if UDP is throttled.",
-        "tcp": "OpenVPN over TCP. Slower, but it looks like ordinary TLS traffic.",
-        "stealth": "Obfuscated and TCP-based — the one built to survive active filtering.",
-        "wstunnel": "Wraps the tunnel in a WebSocket on 443. Reads as plain web traffic.",
+        "wireguard": "Fastest, least overhead — UDP-based tunnel.",
+        "ikev2": "Fixed on UDP port 500.",
+        "udp": "OpenVPN over UDP. Quick when UDP is not throttled.",
+        "tcp": "OpenVPN over TCP. Slower, but carries over restrictive firewalls.",
+        "stealth": "Obfuscated TLS/TCP encapsulation built for active filtering.",
+        "wstunnel": "Wraps OpenVPN inside a WebSocket on TCP 443.",
     ]
+
+    private static func transport(for proto: String) -> RouteTransport {
+        switch proto.lowercased() {
+        case "wireguard", "udp", "amneziawg": return .udp
+        case "ikev2": return .ikev2
+        case "tcp": return .tcp
+        case "stealth": return .tls
+        case "wstunnel": return .websocket
+        default: return .unknown
+        }
+    }
 
     private static let bundleIDs = [
         "com.windscribe.client",
@@ -39,18 +49,32 @@ struct WindscribeProvider: VPNProvider {
         VPNClientLocator.findApp(bundleIDs: bundleIDs, appNames: ["Windscribe"])
     }
 
-    static func cliPath() -> String? {
-        VPNClientLocator.findCLI(
-            in: appURL(),
-            exactNames: ["windscribe-cli"],
-            fuzzySubstrings: ["windscribe", "cli"]
+    static func resolveCLI(
+        trustedAppRoots: [String] = VPNClientLocator.defaultTrustedAppRoots,
+        useWorkspaceLookup: Bool = true,
+        defaults: UserDefaults = .standard,
+        trustVerifier: any CodeTrustVerifying = AppleSecurityCodeTrustVerifier()
+    ) -> VPNClientLocator.CLIResolutionResult {
+        VPNClientLocator.resolveValidatedCLI(
+            provider: .windscribe,
+            policy: .windscribe,
+            appNames: ["Windscribe"],
+            trustedAppRoots: trustedAppRoots,
+            useWorkspaceLookup: useWorkspaceLookup,
+            defaults: defaults,
+            trustVerifier: trustVerifier
         )
     }
 
+    static func cliPath() -> String? {
+        resolveCLI().cliPath
+    }
+
     private func requireCLI() throws -> String {
-        guard let path = Self.cliPath() else {
+        let resolved = Self.resolveCLI()
+        guard let path = resolved.cliPath else {
             throw ProcessError.launchFailed(
-                "windscribe-cli not found. Install or reopen the Windscribe client for macOS."
+                resolved.detail ?? "windscribe-cli not found. Install or reopen the Windscribe client for macOS."
             )
         }
         return path
@@ -67,18 +91,27 @@ struct WindscribeProvider: VPNProvider {
     // MARK: - Status
 
     func probeStatus() async -> ProviderStatus {
-        let bundle = Self.appURL()
-        let version = VPNClientLocator.appVersion(at: bundle)
-        guard let path = Self.cliPath() else {
+        let resolved = Self.resolveCLI()
+        let bundle = resolved.bundlePath.map { URL(fileURLWithPath: $0) } ?? Self.appURL()
+        let version = resolved.appVersion ?? VPNClientLocator.appVersion(at: bundle)
+        guard let path = resolved.cliPath else {
             if let bundle {
                 return ProviderStatus(
                     cliPath: nil, installed: true, loggedIn: false,
-                    detail: "Windscribe app detected, but windscribe-cli was not found inside it.",
-                    advisory: "Open Windscribe once or reinstall if a recent update moved windscribe-cli.",
-                    appVersion: version, appPath: bundle.path
+                    detail: resolved.detail ?? "Windscribe app detected, but windscribe-cli was not found inside it.",
+                    advisory: resolved.state == .untrustedPathRejected
+                        ? "Saved Windscribe CLI path failed trust validation. Reinstall Windscribe into /Applications."
+                        : "Open Windscribe once or reinstall if a recent update moved windscribe-cli.",
+                    appVersion: version, appPath: bundle.path,
+                    cliState: resolved.state
                 )
             }
-            return .unavailable
+            return ProviderStatus(
+                cliPath: nil, installed: false, loggedIn: false,
+                detail: resolved.detail ?? "Client not found",
+                advisory: resolved.state == .untrustedPathRejected ? resolved.detail : nil,
+                cliState: resolved.state
+            )
         }
 
         let text: String
@@ -89,19 +122,55 @@ struct WindscribeProvider: VPNProvider {
                 cliPath: path, installed: true, loggedIn: false,
                 detail: "Installed, but the Windscribe app is not responding.",
                 advisory: "Open the Windscribe app and sign in, then press Refresh.",
-                appVersion: version, appPath: bundle?.path
+                appVersion: version, appPath: bundle?.path,
+                cliState: resolved.state
+            )
+        }
+
+        return Self.parseStatusText(text, cliPath: path, appVersion: version, appPath: bundle?.path, cliState: resolved.state)
+    }
+
+    static func parseStatusText(
+        _ rawText: String,
+        cliPath: String?,
+        appVersion: String? = nil,
+        appPath: String? = nil,
+        cliState: CLIResolutionState = .verified
+    ) -> ProviderStatus {
+        let text = CLIOutput.stripLogLines(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            return ProviderStatus(
+                cliPath: cliPath, installed: true, loggedIn: false,
+                detail: "Windscribe CLI returned empty status output.",
+                advisory: "Open Windscribe and verify it is updated and signed in.",
+                appVersion: appVersion, appPath: appPath,
+                cliState: .incompatible
             )
         }
 
         let fields = CLIOutput.keyValuePairs(text)
         let login = fields["login"] ?? fields["login state"] ?? fields["account"] ?? fields["auth"] ?? ""
-        let connect = fields["connection"] ?? fields["connect state"] ?? fields["status"] ?? fields["state"] ?? "Disconnected"
+        let connect = fields["connection"] ?? fields["connect state"] ?? fields["status"] ?? fields["state"] ?? ""
         let internet = fields["internet"] ?? fields["internet connectivity"] ?? fields["network"] ?? ""
         let rawIP = fields["ip"] ?? fields["public ip"] ?? fields["vpn ip"] ?? fields["external ip"]
         let ip = CLIOutput.extractIPv4(rawIP)
 
-        let loweredLogin = login.lowercased()
         let loweredText = text.lowercased()
+        let recognizedSchema = !login.isEmpty || !connect.isEmpty
+            || loweredText.contains("logged in") || loweredText.contains("not logged in")
+            || loweredText.contains("connected") || loweredText.contains("disconnected")
+        guard recognizedSchema else {
+            return ProviderStatus(
+                cliPath: cliPath, installed: true, loggedIn: false,
+                detail: "Unrecognized Windscribe CLI output (client update may have changed output format).",
+                advisory: "Windscribe CLI returned an unexpected format. Press Refresh or update RouteSweep.",
+                appVersion: appVersion, appPath: appPath,
+                cliState: .incompatible
+            )
+        }
+
+        let effectiveConnect = connect.isEmpty ? "Disconnected" : connect
+        let loweredLogin = login.lowercased()
         let isLoggingIn = loweredLogin.contains("logging in")
         let isLoggedIn = !isLoggingIn && (
             loweredLogin.contains("logged in")
@@ -110,7 +179,7 @@ struct WindscribeProvider: VPNProvider {
             || (loweredText.contains("logged in") && !loweredText.contains("not logged in"))
         )
 
-        var detailParts: [String] = [isLoggingIn ? "Signing in" : connect]
+        var detailParts: [String] = [isLoggingIn ? "Signing in" : effectiveConnect]
         if !internet.isEmpty && internet.lowercased() != "available" {
             detailParts.append("Internet: \(internet)")
         }
@@ -122,15 +191,16 @@ struct WindscribeProvider: VPNProvider {
                : "Sign in inside the Windscribe app to sweep live Windscribe tunnels.")
 
         return ProviderStatus(
-            cliPath: path,
+            cliPath: cliPath,
             installed: true,
             loggedIn: isLoggedIn,
             detail: detailParts.joined(separator: " · "),
-            tunnel: TunnelState.parse(connect),
+            tunnel: TunnelState.parse(effectiveConnect),
             publicIP: ip,
             advisory: advisory,
-            appVersion: version,
-            appPath: bundle?.path
+            appVersion: appVersion,
+            appPath: appPath,
+            cliState: cliState
         )
     }
 
@@ -173,15 +243,21 @@ struct WindscribeProvider: VPNProvider {
         var options: [ProtocolOption] = []
         for proto in order {
             var ports = Self.fallbackPorts[proto] ?? []
-            if available, let text = try? await run(["ports", proto], timeout: 10) {
-                let live = CLIOutput.parseIntList(text)
+            if available,
+               let cli = Self.cliPath(),
+               let out = try? await ProcessRunner.run(cli, ["ports", proto], timeout: 10),
+               !out.timedOut, !out.cancelled, out.exitCode == 0 {
+                let live = CLIOutput.parsePortList(out.stdout)
                 if !live.isEmpty { ports = live }
             }
             options.append(ProtocolOption(
                 id: proto,
                 title: Self.prettyName(proto),
                 note: Self.protocolNotes[proto] ?? "Protocol reported by your installed Windscribe client.",
-                ports: ports
+                ports: ports,
+                transport: Self.transport(for: proto),
+                availability: available ? .liveTunnel : .unavailable,
+                defaultPort: ports.first
             ))
         }
         return options
@@ -203,33 +279,155 @@ struct WindscribeProvider: VPNProvider {
     // MARK: - Locations
 
     func loadLocations() async -> [VPNLocation] {
+        await loadCatalog().locations
+    }
+
+    /// Priority:
+    /// 1. Live `windscribe-cli locations` (exact POPs active on the installed client), enriched with
+    ///    ISO country codes, continents, and premium flags from cached/bundled `locations.json`.
+    /// 2. User-refreshed `WebsiteStatus` JSON cache.
+    /// 3. Bundled `locations.json` snapshot fallback.
+    func loadCatalog() async -> CatalogLoadResult {
+        let metadataSource: [VPNLocation] = {
+            if FileManager.default.fileExists(atPath: AppPaths.cachedLocations.path) {
+                let cached = Self.parseLocations(at: AppPaths.cachedLocations)
+                if !cached.isEmpty { return cached }
+            }
+            if let file = AppPaths.bundledLocations {
+                return Self.parseLocations(at: file)
+            }
+            return []
+        }()
+
+        if let cliLocs = await Self.loadLocationsFromCLI(enrichment: metadataSource), !cliLocs.isEmpty {
+            return CatalogLoadResult(locations: cliLocs, metadata: Self.buildMetadata(for: cliLocs, source: .liveCLI))
+        }
+        let cliAvailable = Self.cliPath() != nil
+        let cacheDegraded: String? = cliAvailable
+            ? "Live CLI list unavailable — using cached list"
+            : "Windscribe CLI unavailable — using cached list"
         if FileManager.default.fileExists(atPath: AppPaths.cachedLocations.path) {
             let locs = Self.parseLocations(at: AppPaths.cachedLocations)
-            if !locs.isEmpty { return locs }
+            if !locs.isEmpty {
+                return CatalogLoadResult(
+                    locations: locs,
+                    metadata: Self.buildMetadata(for: locs, source: .refreshedCache, note: cacheDegraded, degradedReason: cacheDegraded)
+                )
+            }
         }
         if let file = AppPaths.bundledLocations {
             let locs = Self.parseLocations(at: file)
-            if !locs.isEmpty { return locs }
+            if !locs.isEmpty {
+                return CatalogLoadResult(
+                    locations: locs,
+                    metadata: Self.buildMetadata(
+                        for: locs,
+                        source: .bundledSnapshot,
+                        note: cliAvailable ? "Live CLI list unavailable — using bundled snapshot" : "Bundled snapshot (Windscribe CLI not found)"
+                    )
+                )
+            }
         }
-        if let cliLocs = await Self.loadLocationsFromCLI(), !cliLocs.isEmpty {
-            return cliLocs
-        }
-        return []
+        return CatalogLoadResult(locations: [], metadata: .empty)
     }
 
-    static func loadLocationsFromCLI() async -> [VPNLocation]? {
+    static func normalizeCountry(_ rawCountry: String, existingCode: String = "") -> (name: String, code: String) {
+        let trimmed = rawCountry.trimmingCharacters(in: .whitespacesAndNewlines)
+        let upperCode = existingCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if trimmed == "US" || trimmed.hasPrefix("US ") {
+            return ("United States", "US")
+        }
+        if trimmed == "Canada" || trimmed.hasPrefix("Canada ") {
+            return ("Canada", "CA")
+        }
+        if trimmed == "UK" || trimmed == "United Kingdom" {
+            return ("United Kingdom", "GB")
+        }
+        if trimmed == "Czechia" || trimmed == "Czech Republic" {
+            return ("Czech Republic", upperCode.isEmpty ? "CZ" : upperCode)
+        }
+        if trimmed == "Türkiye" || trimmed == "Turkey" {
+            return ("Turkey", "TR")
+        }
+        if trimmed == "Fake Antarctica" {
+            return ("Fake Antarctica", "")
+        }
+        if !upperCode.isEmpty {
+            return (trimmed, upperCode)
+        }
+        return (trimmed, Self.isoCode(forCountryName: trimmed) ?? "")
+    }
+
+    private static let countryNameToISO: [String: String] = {
+        var map: [String: String] = [
+            "united states": "US",
+            "usa": "US",
+            "united kingdom": "GB",
+            "uk": "GB",
+            "turkey": "TR",
+            "türkiye": "TR",
+            "czech republic": "CZ",
+            "czechia": "CZ",
+            "south korea": "KR",
+            "bosnia": "BA",
+            "bosnia and herzegovina": "BA",
+            "north macedonia": "MK",
+            "macedonia": "MK",
+            "moldova": "MD",
+            "russia": "RU",
+            "vietnam": "VN",
+            "taiwan": "TW",
+            "hong kong": "HK",
+            "united arab emirates": "AE",
+            "uae": "AE",
+            "south africa": "ZA",
+            "new zealand": "NZ",
+        ]
+        let en = Locale(identifier: "en_US")
+        for region in Locale.Region.isoRegions {
+            let code = region.identifier
+            guard code.count == 2, let name = en.localizedString(forRegionCode: code) else { continue }
+            map[name.lowercased()] = code
+        }
+        return map
+    }()
+
+    static func isoCode(forCountryName name: String) -> String? {
+        countryNameToISO[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+    }
+
+    static func loadLocationsFromCLI(enrichment: [VPNLocation] = []) async -> [VPNLocation]? {
         guard let cli = cliPath(),
               let output = try? await ProcessRunner.run(cli, ["locations"], timeout: 12),
-              !output.timedOut else {
+              !output.timedOut, !output.cancelled, output.exitCode == 0 else {
             return nil
         }
-        let cleaned = CLIOutput.stripLogLines(output.stdout)
-        var out: [VPNLocation] = []
+        let parsed = parseLocationsFromCLIText(output.stdout, enrichment: enrichment)
+        return parsed.isEmpty ? nil : parsed
+    }
+
+    static func parseLocationsFromCLIText(_ rawText: String, enrichment: [VPNLocation] = []) -> [VPNLocation] {
+        var metaByCountry: [String: (code: String, continent: String)] = [:]
+        var metaByNode: [String: VPNLocation] = [:]
+        for loc in enrichment {
+            if metaByCountry[loc.country] == nil {
+                metaByCountry[loc.country] = (loc.countryCode, loc.continent)
+            }
+            let key = "\(loc.city.lowercased())|\(loc.node.lowercased())"
+            metaByNode[key] = loc
+        }
+
+        let cleaned = CLIOutput.stripLogLines(rawText)
+        var rawList: [VPNLocation] = []
         for raw in cleaned.split(separator: "\n") {
             var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             let low = line.lowercased()
-            if low.hasPrefix("best location") || low.hasPrefix("error") || low.hasPrefix("usage") {
+            let rejectedPrefixes = [
+                "best location", "error", "usage", "warning", "failed",
+                "unable", "cannot", "not logged in", "please ", "daemon", "invalid",
+            ]
+            if rejectedPrefixes.contains(where: { low.hasPrefix($0) }) {
                 continue
             }
             if let paren = line.range(of: #"\s*\([^)]*\)\s*$"#, options: .regularExpression) {
@@ -239,52 +437,60 @@ struct WindscribeProvider: VPNProvider {
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
             guard parts.count >= 2 else { continue }
-
-            let rawCountry = parts[0]
-            let country: String
-            let code: String
-            if rawCountry.hasPrefix("US ") || rawCountry == "US" {
-                country = "United States"; code = "US"
-            } else if rawCountry.hasPrefix("Canada") {
-                country = "Canada"; code = "CA"
-            } else if rawCountry == "UK" || rawCountry == "United Kingdom" {
-                country = "United Kingdom"; code = "GB"
-            } else {
-                country = rawCountry; code = ""
+            // Reject timestamped log/error lines such as "2026-12-22 - connection failed"
+            guard let firstScalar = parts[0].unicodeScalars.first, CharacterSet.letters.contains(firstScalar),
+                  !parts[0].contains(":") else {
+                continue
             }
+
+            let norm = normalizeCountry(parts[0])
             let city = parts[1]
             let node = parts.count >= 3 ? parts.dropFirst(2).joined(separator: " - ") : ""
-            out.append(VPNLocation(
-                id: "cli|\(country)|\(city)|\(node)",
+            let enriched = metaByNode["\(city.lowercased())|\(node.lowercased())"]
+            let countryMeta = metaByCountry[norm.name]
+            let code = !norm.code.isEmpty ? norm.code : (enriched?.countryCode ?? countryMeta?.code ?? "")
+            let continent = enriched?.continent ?? countryMeta?.continent ?? ""
+            let isPremium = enriched?.isPremium ?? false
+            let serverType = norm.name == "Fake Antarctica" ? "virtual" : "standard"
+            let id = "\(code.isEmpty ? norm.name : code)|\(city)|\(node)"
+
+            rawList.append(VPNLocation(
+                id: id,
                 city: city,
                 node: node,
-                country: country,
+                country: norm.name,
                 countryCode: code,
-                continent: "",
-                isPremium: false
+                continent: continent,
+                isPremium: isPremium,
+                connectIdentifier: node.isEmpty ? city : node,
+                serverType: serverType
             ))
         }
-        return out.isEmpty ? nil : out.sorted { ($0.country, $0.city, $0.node) < ($1.country, $1.city, $1.node) }
+        return VPNLocation.normalizeCatalog(rawList)
     }
 
     static func parseLocations(at url: URL) -> [VPNLocation] {
-        guard let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return parseLocations(data: data)
+    }
+
+    static func parseLocations(data: Data) -> [VPNLocation] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let dataBlock = root["data"] as? [String: Any],
               let locations = dataBlock["locations"] as? [String: Any]
         else { return [] }
 
-        var out: [VPNLocation] = []
+        var rawList: [VPNLocation] = []
         for (_, entry) in locations {
             guard let entry = entry as? [String: Any] else { continue }
-            let country = (entry["name"] as? String)?.trimmingCharacters(in: .whitespaces) ?? "Unknown"
-            let continent = (entry["continent"] as? String) ?? ""
-            let code = (entry["country_code"] as? String) ?? ""
+            let rawCountry = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown"
+            let continent = (entry["continent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawCode = (entry["country_code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let norm = normalizeCountry(rawCountry, existingCode: rawCode)
 
             for pop in (entry["pops"] as? [[String: Any]]) ?? [] {
-                // Status 1 is the only value the app itself treats as usable.
                 if let status = pop["status"] as? Int, status != 1 { continue }
-                let raw = (pop["name"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+                let raw = (pop["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 guard !raw.isEmpty else { continue }
 
                 let city: String
@@ -297,24 +503,25 @@ struct WindscribeProvider: VPNProvider {
                     node = ""
                 }
 
-                out.append(VPNLocation(
-                    id: "\(code)|\(city)|\(node)",
+                let serverType = norm.name == "Fake Antarctica" ? "virtual" : "standard"
+                let id = "\(norm.code.isEmpty ? norm.name : norm.code)|\(city)|\(node)"
+                rawList.append(VPNLocation(
+                    id: id,
                     city: city,
                     node: node,
-                    country: country,
-                    countryCode: code,
+                    country: norm.name,
+                    countryCode: norm.code,
                     continent: continent,
-                    isPremium: (pop["is_premium"] as? Int ?? 0) == 1
+                    isPremium: (pop["is_premium"] as? Int ?? 0) == 1,
+                    connectIdentifier: node.isEmpty ? city : node,
+                    serverType: serverType
                 ))
             }
         }
 
-        return out.sorted {
-            ($0.country, $0.city, $0.node) < ($1.country, $1.city, $1.node)
-        }
+        return VPNLocation.normalizeCatalog(rawList)
     }
 
-    /// Pull a fresh server list from Windscribe's public status endpoint.
     static func refreshLocations() async throws -> Int {
         guard let curl = ProcessRunner.which("/usr/bin/curl") ?? ProcessRunner.which("curl") else {
             throw ProcessError.launchFailed("curl is unavailable.")
@@ -327,20 +534,18 @@ struct WindscribeProvider: VPNProvider {
         )
         guard !output.timedOut else { throw ProcessError.timedOut(30) }
 
-        // Validate before overwriting: a captive portal or a poisoned DNS
-        // answer returns 200 with something that is not a location list.
-        guard let data = output.stdout.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let block = root["data"] as? [String: Any],
-              block["locations"] is [String: Any]
-        else {
+        guard let data = output.stdout.data(using: .utf8) else {
+            throw ProcessError.launchFailed("Empty response from Windscribe.")
+        }
+        let parsed = parseLocations(data: data)
+        guard !parsed.isEmpty else {
             throw ProcessError.launchFailed(
                 "The endpoint did not return a server list — the network may be redirecting it."
             )
         }
 
         try data.write(to: AppPaths.cachedLocations, options: .atomic)
-        return parseLocations(at: AppPaths.cachedLocations).count
+        return parsed.count
     }
 
     // MARK: - Connecting
@@ -361,8 +566,6 @@ struct WindscribeProvider: VPNProvider {
         _ = try? await run(["disconnect"], timeout: 25)
     }
 
-    /// Windscribe answers a rejected connect in prose rather than an exit
-    /// code, so the text has to be inspected.
     static func failureMessage(in text: String) -> String? {
         let lowered = text.lowercased()
         let markers = [

@@ -26,8 +26,8 @@ See `HANDOFF.md` for current session state and `docs/PRODUCT.md` / `docs/DESIGN.
 python3 script/check_harness.py
 
 # 2. Anti-slop UI scan (must report 0 BAN, 0 WARN)
-python3 /Users/Morad/Skills/anti-slop-design/scripts/scan_ui_slop.py windows/RouteSweep.Windows/wwwroot/index.html
-python3 /Users/Morad/Skills/anti-slop-design/scripts/scan_ui_slop.py RouteSweep/Sources
+python3 "$HOME/Skills/anti-slop-design/scripts/scan_ui_slop.py" windows/RouteSweep.Windows/wwwroot/index.html
+python3 "$HOME/Skills/anti-slop-design/scripts/scan_ui_slop.py" RouteSweep/Sources
 
 # 3. macOS Swift type-check & release packaging
 bash script/typecheck.sh

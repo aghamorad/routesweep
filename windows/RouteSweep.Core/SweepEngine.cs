@@ -6,9 +6,13 @@ public sealed class SweepEngine
 {
     private readonly object _gate = new();
     private CancellationTokenSource? _cts;
+    private Task? _activeTask;
+    private Task? _teardownTask;
+    private Guid? _activeRunId;
     private IVpnProvider? _activeProvider;
 
     private bool _isRunning;
+    private bool _isStopping;
     private SweepPhase _phase = SweepPhase.Idle;
     private RouteTarget? _currentTarget;
     private readonly List<SweepResult> _results = new();
@@ -18,6 +22,7 @@ public sealed class SweepEngine
     private BaselineSample? _baseline;
     private DateTimeOffset? _startedAt;
     private string? _errorMessage;
+    private string? _stopReason;
     private string? _logBanner;
     private ProviderKind _activeProviderKind = ProviderKind.Surfshark;
     private bool _keepLogForRun;
@@ -27,24 +32,34 @@ public sealed class SweepEngine
         get { lock (_gate) return _isRunning; }
     }
 
+    public bool IsStopping
+    {
+        get { lock (_gate) return _isStopping; }
+    }
+
     public SweepSnapshot GetSnapshot()
     {
         lock (_gate)
         {
+            var resultsCopy = _results.ToArray();
+            var accounting = ComputeAccounting(_totalCount, resultsCopy);
             return new SweepSnapshot(
                 IsRunning: _isRunning,
+                IsStopping: _isStopping,
                 Phase: _phase.ToString(),
                 PlainPhase: PlainPhase(_phase),
                 CurrentTarget: _currentTarget,
-                CompletedCount: _completedCount,
+                CompletedCount: accounting.Completed,
                 TotalCount: _totalCount,
                 Activity: _activity,
                 Baseline: _baseline,
                 StartedAt: _startedAt,
                 ErrorMessage: _errorMessage,
+                StopReason: _stopReason,
                 LogBanner: _logBanner,
                 ActiveProvider: _activeProviderKind,
-                Results: _results.ToArray());
+                Accounting: accounting,
+                Results: resultsCopy);
         }
     }
 
@@ -57,7 +72,8 @@ public sealed class SweepEngine
                 StartedAt = _startedAt ?? DateTimeOffset.UtcNow,
                 Provider = _activeProviderKind,
                 Baseline = _baseline,
-                Results = _results.ToArray()
+                Results = _results.ToArray(),
+                StopReason = _stopReason
             };
         }
     }
@@ -66,14 +82,34 @@ public sealed class SweepEngine
     {
         lock (_gate)
         {
-            if (_isRunning) return;
+            if (_isRunning || _isStopping) return;
             _results.Clear();
             _completedCount = 0;
             _totalCount = 0;
             _currentTarget = null;
             _errorMessage = null;
+            _stopReason = null;
             _logBanner = null;
             _activity = "";
+        }
+    }
+
+    public async Task WaitForIdleAsync(CancellationToken ct = default)
+    {
+        Task? runTask;
+        Task? tearTask;
+        lock (_gate)
+        {
+            runTask = _activeTask;
+            tearTask = _teardownTask;
+        }
+        if (runTask is not null)
+        {
+            try { await runTask.WaitAsync(ct).ConfigureAwait(false); } catch { }
+        }
+        if (tearTask is not null)
+        {
+            try { await tearTask.WaitAsync(ct).ConfigureAwait(false); } catch { }
         }
     }
 
@@ -88,28 +124,20 @@ public sealed class SweepEngine
 
         CancellationTokenSource cts;
         List<RouteTarget> order;
+        Guid runId;
 
         lock (_gate)
         {
-            if (_isRunning) return false;
-            _isRunning = true;
-            _phase = SweepPhase.Idle;
-            _currentTarget = null;
-            _results.Clear();
-            _completedCount = 0;
-            _totalCount = targets.Count;
-            _activity = "Starting sweep…";
-            _startedAt = DateTimeOffset.UtcNow;
-            _errorMessage = null;
-            _logBanner = null;
-            _activeProvider = provider;
-            _activeProviderKind = provider.Kind;
-            _keepLogForRun = options.KeepLog;
+            if (_isRunning || _isStopping) return false;
 
-            cts = new CancellationTokenSource();
-            _cts = cts;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            order = new List<RouteTarget>(targets.Count);
+            foreach (var t in targets)
+            {
+                if (seen.Add(t.Id)) order.Add(t);
+            }
+            if (order.Count == 0) return false;
 
-            order = targets.ToList();
             if (options.RandomizeOrder)
             {
                 var rng = Random.Shared;
@@ -119,68 +147,105 @@ public sealed class SweepEngine
                     (order[i], order[j]) = (order[j], order[i]);
                 }
             }
+
+            runId = Guid.NewGuid();
+            _activeRunId = runId;
+            _isRunning = true;
+            _isStopping = false;
+            _phase = SweepPhase.Idle;
+            _currentTarget = null;
+            _results.Clear();
+            _completedCount = 0;
+            _totalCount = order.Count;
+            _activity = "Starting sweep…";
+            _startedAt = DateTimeOffset.UtcNow;
+            _errorMessage = null;
+            _stopReason = null;
+            _logBanner = null;
+            _activeProvider = provider;
+            _activeProviderKind = provider.Kind;
+            _keepLogForRun = options.KeepLog;
+
+            cts = new CancellationTokenSource();
+            _cts = cts;
+            _activeTask = Task.Run(() => RunLoopAsync(runId, provider, order, options, probeHost, probeUrl, cts));
         }
 
-        _ = Task.Run(() => RunLoopAsync(provider, order, options, probeHost, probeUrl, cts));
         return true;
     }
 
     public bool MeasureBaseline(string probeHost, string probeUrl, SweepOptions options)
     {
         CancellationTokenSource cts;
+        Guid runId;
         lock (_gate)
         {
-            if (_isRunning) return false;
+            if (_isRunning || _isStopping) return false;
+            runId = Guid.NewGuid();
+            _activeRunId = runId;
             _isRunning = true;
+            _isStopping = false;
             _phase = SweepPhase.Measuring;
             _activity = "Measuring this connection with no tunnel…";
             _errorMessage = null;
+            _stopReason = null;
             cts = new CancellationTokenSource();
             _cts = cts;
+            _activeTask = Task.Run(async () =>
+            {
+                try
+                {
+                    var ping = await Probes.PingAsync(probeHost, Math.Clamp(options.PingCount, 2, 8), 8.0, cts.Token).ConfigureAwait(false);
+                    var sample = new BaselineSample
+                    {
+                        PingMs = ping is { Received: > 0 } ? ping.AvgMs : null,
+                        JitterMs = ping?.StddevMs,
+                        PacketLoss = ping?.Loss,
+                        TestedAt = DateTimeOffset.UtcNow
+                    };
+
+                    if (options.RunFetchProbe)
+                    {
+                        var fetch = await Probes.FetchAsync(probeUrl, 15.0, cts.Token).ConfigureAwait(false);
+                        sample.FetchSeconds = fetch?.Seconds;
+                        sample.FetchSucceeded = fetch?.Succeeded ?? false;
+                    }
+
+                    if (!cts.Token.IsCancellationRequested)
+                    {
+                        lock (_gate)
+                        {
+                            if (_activeRunId == runId) _baseline = sample;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    lock (_gate)
+                    {
+                        if (_activeRunId == runId) _errorMessage = ex.Message;
+                    }
+                }
+                finally
+                {
+                    lock (_gate)
+                    {
+                        if (_activeRunId == runId)
+                        {
+                            _isRunning = false;
+                            _isStopping = false;
+                            _phase = SweepPhase.Idle;
+                            _activity = "";
+                            _activeRunId = null;
+                            _activeTask = null;
+                        }
+                        if (ReferenceEquals(_cts, cts)) _cts = null;
+                    }
+                    try { cts.Dispose(); } catch { }
+                }
+            });
         }
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                var ping = await Probes.PingAsync(probeHost, Math.Clamp(options.PingCount, 2, 8), 8.0, cts.Token).ConfigureAwait(false);
-                var sample = new BaselineSample
-                {
-                    PingMs = ping is { Received: > 0 } ? ping.AvgMs : null,
-                    JitterMs = ping?.StddevMs,
-                    PacketLoss = ping?.Loss,
-                    TestedAt = DateTimeOffset.UtcNow
-                };
-
-                if (options.RunFetchProbe)
-                {
-                    var fetch = await Probes.FetchAsync(probeUrl, 15.0, cts.Token).ConfigureAwait(false);
-                    sample.FetchSeconds = fetch?.Seconds;
-                    sample.FetchSucceeded = fetch?.Succeeded ?? false;
-                }
-
-                if (!cts.Token.IsCancellationRequested)
-                {
-                    lock (_gate) { _baseline = sample; }
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
-            {
-                lock (_gate) { _errorMessage = ex.Message; }
-            }
-            finally
-            {
-                lock (_gate)
-                {
-                    _isRunning = false;
-                    _phase = SweepPhase.Idle;
-                    _activity = "";
-                    _cts?.Dispose();
-                    _cts = null;
-                }
-            }
-        });
 
         return true;
     }
@@ -190,43 +255,65 @@ public sealed class SweepEngine
         IVpnProvider? provider;
         bool managed;
         CancellationTokenSource? cts;
+        Guid? runId;
 
         lock (_gate)
         {
+            if (!_isRunning && !_isStopping) return;
+            runId = _activeRunId;
             cts = _cts;
             _cts = null;
             provider = _activeProvider;
             managed = provider?.ManagesSystemTunnel ?? false;
             _isRunning = false;
-            _phase = SweepPhase.Idle;
+            _isStopping = true;
+            _phase = managed ? SweepPhase.Disconnecting : SweepPhase.Idle;
             _currentTarget = null;
-            _activity = managed ? "Closing tunnel…" : "Stopped";
+            _stopReason ??= "Stopped by user";
+            _activity = managed ? "Stopping — closing test tunnel…" : "Stopping…";
         }
 
         try { cts?.Cancel(); } catch { }
-        try { cts?.Dispose(); } catch { }
 
-        if (managed && provider is not null)
+        var prevTask = _activeTask;
+        var teardown = Task.Run(async () =>
         {
-            _ = Task.Run(async () =>
+            if (prevTask is not null)
+            {
+                try { await prevTask.ConfigureAwait(false); } catch { }
+            }
+
+            if (managed && provider is not null)
             {
                 try { await provider.DisconnectAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-                FinalizeRunLog(completed: false);
-                lock (_gate)
+            }
+
+            FinalizeRunLog(completed: false, runId: runId);
+            lock (_gate)
+            {
+                if (_activeRunId == runId)
                 {
+                    _isRunning = false;
+                    _isStopping = false;
+                    _phase = SweepPhase.Idle;
+                    _currentTarget = null;
                     _activeProvider = null;
-                    _activity = "Stopped";
+                    _activeRunId = null;
+                    _activeTask = null;
+                    _activity = "Stopped by user";
                 }
-            });
-        }
-        else
+            }
+            try { cts?.Dispose(); } catch { }
+        });
+
+        lock (_gate)
         {
-            FinalizeRunLog(completed: false);
-            lock (_gate) { _activeProvider = null; }
+            _teardownTask = teardown;
         }
     }
 
     private async Task RunLoopAsync(
+        Guid runId,
         IVpnProvider provider,
         List<RouteTarget> targets,
         SweepOptions options,
@@ -235,6 +322,8 @@ public sealed class SweepEngine
         CancellationTokenSource cts)
     {
         var ct = cts.Token;
+        var mode = provider.ManagesSystemTunnel ? VerificationMode.AuthenticatedTunnel : VerificationMode.DirectReachability;
+
         try
         {
             if (!provider.ManagesSystemTunnel)
@@ -243,30 +332,51 @@ public sealed class SweepEngine
                 {
                     ct.ThrowIfCancellationRequested();
                     var target = targets[i];
-                    SetProgress(SweepPhase.Measuring, target, $"Checking {i + 1} of {targets.Count} · {target.Location.City}");
+                    SetProgress(runId, SweepPhase.Measuring, target, $"Checking {i + 1} of {targets.Count} · {target.Location.City}");
 
-                    var sample = await provider.ProbeDirectRouteAsync(target, options, probeHost, probeUrl, ct).ConfigureAwait(false);
-                    ct.ThrowIfCancellationRequested();
-                    if (sample is not null)
+                    SweepResult sample;
+                    try
                     {
-                        lock (_gate)
+                        var probed = await provider.ProbeDirectRouteAsync(target, options, probeHost, probeUrl, ct).ConfigureAwait(false);
+                        ct.ThrowIfCancellationRequested();
+                        sample = probed ?? new SweepResult
                         {
-                            _results.Add(sample);
-                            _completedCount = i + 1;
-                        }
+                            Target = target,
+                            VerificationMode = VerificationMode.DirectReachability,
+                            Outcome = RouteOutcome.Failed,
+                            FailureReason = "Direct probe returned no measurement"
+                        };
                     }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        sample = new SweepResult
+                        {
+                            Target = target,
+                            VerificationMode = VerificationMode.DirectReachability,
+                            Outcome = RouteOutcome.Failed,
+                            FailureReason = ex.Message
+                        };
+                    }
+
+                    sample.VerificationMode = VerificationMode.DirectReachability;
+                    if (sample.Outcome != RouteOutcome.Skipped && sample.Outcome != RouteOutcome.Canceled)
+                    {
+                        sample.Outcome = sample.Verdict == RouteVerdict.Failed ? RouteOutcome.Failed : RouteOutcome.Succeeded;
+                    }
+                    RecordResult(runId, sample);
 
                     if (i < targets.Count - 1)
                         await Task.Delay(110, ct).ConfigureAwait(false);
                 }
 
-                FinalizeRunLog(completed: true);
-                FinishClean("Finished");
+                FinalizeRunLog(completed: true, runId: runId);
+                FinishClean(runId, "Finished");
                 return;
             }
 
             // Managed system tunnel path (Windscribe, ExpressVPN)
-            SetProgress(SweepPhase.Disconnecting, null, "Clearing any open tunnel…");
+            SetProgress(runId, SweepPhase.Disconnecting, null, "Clearing any open tunnel…");
             await provider.DisconnectAsync(ct).ConfigureAwait(false);
             await WaitForSettledAsync(provider, TunnelState.Disconnected, 12.0, ct).ConfigureAwait(false);
 
@@ -274,48 +384,76 @@ public sealed class SweepEngine
             {
                 ct.ThrowIfCancellationRequested();
                 var target = targets[i];
-                SetProgress(SweepPhase.Connecting, target, $"Route {i + 1} of {targets.Count}");
+                SetProgress(runId, SweepPhase.Connecting, target, $"Route {i + 1} of {targets.Count}");
 
-                var result = new SweepResult { Target = target };
-                string? failure = await SweepSingleManagedRouteAsync(provider, target, options, probeHost, probeUrl, result, ct).ConfigureAwait(false);
+                var result = new SweepResult
+                {
+                    Target = target,
+                    VerificationMode = VerificationMode.AuthenticatedTunnel
+                };
+                var (failure, terminalReason) = await SweepSingleManagedRouteAsync(runId, provider, target, options, probeHost, probeUrl, result, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
 
                 result.FailureReason = failure;
-                lock (_gate)
+                result.Outcome = result.Verdict == RouteVerdict.Failed ? RouteOutcome.Failed : RouteOutcome.Succeeded;
+                RecordResult(runId, result);
+
+                if (terminalReason is not null)
                 {
-                    _results.Add(result);
-                    _completedCount = i + 1;
+                    MarkRemaining(runId, targets, i + 1, RouteOutcome.Skipped, mode, terminalReason);
+                    lock (_gate)
+                    {
+                        if (_activeRunId == runId)
+                        {
+                            _errorMessage = terminalReason;
+                            _stopReason = terminalReason;
+                        }
+                    }
+                    SetProgress(runId, SweepPhase.Disconnecting, null, "Disconnecting test tunnel…");
+                    try { await provider.DisconnectAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                    FinalizeRunLog(completed: false, runId: runId);
+                    FinishClean(runId, "Stopped early");
+                    return;
                 }
 
                 if (options.CooldownSeconds > 0 && i < targets.Count - 1)
                 {
-                    SetProgress(SweepPhase.Cooling, target, $"Cooldown ({i + 1}/{targets.Count})");
+                    SetProgress(runId, SweepPhase.Cooling, target, $"Cooldown ({i + 1}/{targets.Count})");
                     await Task.Delay(TimeSpan.FromSeconds(options.CooldownSeconds), ct).ConfigureAwait(false);
                 }
             }
 
-            SetProgress(SweepPhase.Disconnecting, null, "Disconnecting test tunnel…");
+            SetProgress(runId, SweepPhase.Disconnecting, null, "Disconnecting test tunnel…");
             await provider.DisconnectAsync(ct).ConfigureAwait(false);
             await WaitForSettledAsync(provider, TunnelState.Disconnected, 12.0, ct).ConfigureAwait(false);
 
-            FinalizeRunLog(completed: true);
-            FinishClean("Finished");
+            FinalizeRunLog(completed: true, runId: runId);
+            FinishClean(runId, "Finished");
         }
         catch (OperationCanceledException)
         {
-            // Handled by Stop().
+            MarkRemainingMissing(runId, targets, RouteOutcome.Canceled, mode, "Canceled by user");
         }
         catch (Exception ex)
         {
+            MarkRemainingMissing(runId, targets, RouteOutcome.Skipped, mode, ex.Message);
             lock (_gate)
             {
-                _errorMessage = ex.Message;
-                _isRunning = false;
-                _phase = SweepPhase.Idle;
-                _currentTarget = null;
-                _activity = "Stopped with error";
-                _activeProvider = null;
+                if (_activeRunId == runId)
+                {
+                    _errorMessage = ex.Message;
+                    _stopReason = ex.Message;
+                    _isRunning = false;
+                    _isStopping = false;
+                    _phase = SweepPhase.Idle;
+                    _currentTarget = null;
+                    _activity = "Stopped with error";
+                    _activeProvider = null;
+                    _activeRunId = null;
+                    _activeTask = null;
+                }
             }
+            FinalizeRunLog(completed: false, runId: runId);
         }
         finally
         {
@@ -324,11 +462,11 @@ public sealed class SweepEngine
                 if (ReferenceEquals(_cts, cts))
                     _cts = null;
             }
-            try { cts.Dispose(); } catch { }
         }
     }
 
-    private async Task<string?> SweepSingleManagedRouteAsync(
+    private async Task<(string? Failure, string? TerminalReason)> SweepSingleManagedRouteAsync(
+        Guid runId,
         IVpnProvider provider,
         RouteTarget target,
         SweepOptions options,
@@ -342,7 +480,10 @@ public sealed class SweepEngine
             await provider.PrepareAsync(target, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception ex) { return ex.Message; }
+        catch (Exception ex)
+        {
+            return (ex.Message, ClassifyTerminalReason(ex.Message));
+        }
 
         var sw = Stopwatch.StartNew();
         try
@@ -350,13 +491,18 @@ public sealed class SweepEngine
             await provider.BeginConnectAsync(target, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception ex) { return ex.Message; }
+        catch (Exception ex)
+        {
+            return (ex.Message, ClassifyTerminalReason(ex.Message));
+        }
 
         bool connected = await WaitForSettledAsync(provider, TunnelState.Connected, options.ConnectTimeout, ct).ConfigureAwait(false);
         if (!connected)
         {
             var st = await provider.TunnelStateAsync(ct).ConfigureAwait(false);
-            return $"Did not connect within {(int)options.ConnectTimeout}s (state: {st.ToString().ToLowerInvariant()})";
+            try { await provider.DisconnectAsync(ct).ConfigureAwait(false); } catch { }
+            try { await WaitForSettledAsync(provider, TunnelState.Disconnected, 8.0, ct).ConfigureAwait(false); } catch { }
+            return ($"Did not connect within {(int)options.ConnectTimeout}s (state: {st.ToString().ToLowerInvariant()})", null);
         }
 
         sw.Stop();
@@ -365,7 +511,7 @@ public sealed class SweepEngine
         if (options.SettleSeconds > 0)
             await Task.Delay(TimeSpan.FromSeconds(options.SettleSeconds), ct).ConfigureAwait(false);
 
-        SetProgress(SweepPhase.Measuring, target, $"Testing {target.DisplayLabel}");
+        SetProgress(runId, SweepPhase.Measuring, target, $"Testing {target.DisplayLabel}");
         var ping = await Probes.PingAsync(probeHost, options.PingCount, 12.0, ct).ConfigureAwait(false);
         if (ping is not null)
         {
@@ -384,10 +530,10 @@ public sealed class SweepEngine
 
             if (!result.FetchSucceeded && result.PingMs is null)
             {
-                SetProgress(SweepPhase.Disconnecting, target, "Closing unresponsive tunnel…");
+                SetProgress(runId, SweepPhase.Disconnecting, target, "Closing unresponsive tunnel…");
                 await provider.DisconnectAsync(ct).ConfigureAwait(false);
                 await WaitForSettledAsync(provider, TunnelState.Disconnected, 12.0, ct).ConfigureAwait(false);
-                return "Tunnel came up but carried no traffic";
+                return ("Tunnel came up but carried no traffic", null);
             }
         }
         else
@@ -395,20 +541,35 @@ public sealed class SweepEngine
             result.FetchSucceeded = result.PingMs is not null && (result.PacketLoss ?? 1.0) < 1.0;
         }
 
-        SetProgress(SweepPhase.Disconnecting, target, "Closing tunnel…");
+        SetProgress(runId, SweepPhase.Disconnecting, target, "Closing tunnel…");
         await provider.DisconnectAsync(ct).ConfigureAwait(false);
         await WaitForSettledAsync(provider, TunnelState.Disconnected, 12.0, ct).ConfigureAwait(false);
+        return (null, null);
+    }
+
+    public static string? ClassifyTerminalReason(string message)
+    {
+        var low = (message ?? "").ToLowerInvariant();
+        if (low.Contains("not logged in") || low.Contains("logged out") || low.Contains("sign in") || low.Contains("authentication") || low.Contains("unauthorized"))
+            return $"Authentication unavailable: {message}";
+        if (low.Contains("not found") || low.Contains("daemon is inactive") || low.Contains("gui client must be running") || low.Contains("background service is not answering"))
+            return $"VPN client unavailable: {message}";
         return null;
     }
 
-    private static async Task<bool> WaitForSettledAsync(
+    public static async Task<bool> WaitForSettledAsync(
         IVpnProvider provider,
         TunnelState desired,
         double timeoutSeconds,
         CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Clamp(timeoutSeconds, 2.0, 120.0));
+        double clamped = Math.Clamp(timeoutSeconds, 1.0, 120.0);
+        var started = DateTimeOffset.UtcNow;
+        var deadline = started.AddSeconds(clamped);
+        double startupGrace = Math.Min(clamped * 0.5, 4.0);
         int consecutiveUnknown = 0;
+        bool sawTransition = false;
+        bool retriedDisconnect = false;
 
         while (DateTimeOffset.UtcNow < deadline)
         {
@@ -416,64 +577,145 @@ public sealed class SweepEngine
             var state = await provider.TunnelStateAsync(ct).ConfigureAwait(false);
             if (state == desired) return true;
 
+            double elapsed = (DateTimeOffset.UtcNow - started).TotalSeconds;
+
+            if (state == TunnelState.Connecting || state == TunnelState.Disconnecting)
+                sawTransition = true;
+
             if (state == TunnelState.Unknown)
             {
                 consecutiveUnknown++;
-                if (consecutiveUnknown >= 8) return false;
+                if (consecutiveUnknown >= 12 && elapsed >= startupGrace) return false;
             }
             else
             {
                 consecutiveUnknown = 0;
             }
 
-            if (desired == TunnelState.Connected && state == TunnelState.Disconnected)
+            if (desired == TunnelState.Connected && state == TunnelState.Disconnected && (sawTransition || elapsed >= startupGrace))
             {
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                await Task.Delay(400, ct).ConfigureAwait(false);
                 if (await provider.TunnelStateAsync(ct).ConfigureAwait(false) == TunnelState.Disconnected)
                     return false;
             }
 
-            await Task.Delay(250, ct).ConfigureAwait(false);
+            if (desired == TunnelState.Disconnected && !retriedDisconnect && elapsed >= Math.Max(3.0, clamped * 0.5))
+            {
+                retriedDisconnect = true;
+                try { await provider.DisconnectAsync(ct).ConfigureAwait(false); } catch { }
+            }
+
+            await Task.Delay(200, ct).ConfigureAwait(false);
         }
 
         return false;
     }
 
-    private void SetProgress(SweepPhase phase, RouteTarget? target, string activity)
+    private static SweepAccounting ComputeAccounting(int scheduled, IReadOnlyList<SweepResult> results)
+    {
+        int succeeded = 0, failed = 0, skipped = 0, canceled = 0;
+        foreach (var r in results)
+        {
+            switch (r.Outcome)
+            {
+                case RouteOutcome.Succeeded: succeeded++; break;
+                case RouteOutcome.Failed: failed++; break;
+                case RouteOutcome.Skipped: skipped++; break;
+                case RouteOutcome.Canceled: canceled++; break;
+            }
+        }
+        return new SweepAccounting(scheduled, succeeded, failed, skipped, canceled);
+    }
+
+    private void RecordResult(Guid runId, SweepResult result)
     {
         lock (_gate)
         {
+            if (_activeRunId != runId) return;
+            int idx = _results.FindIndex(r => r.Id == result.Id);
+            if (idx >= 0) _results[idx] = result;
+            else _results.Add(result);
+            _completedCount = _results.Count;
+        }
+    }
+
+    private void MarkRemaining(Guid runId, List<RouteTarget> targets, int startIndex, RouteOutcome outcome, VerificationMode mode, string reason)
+    {
+        for (int j = startIndex; j < targets.Count; j++)
+        {
+            RecordResult(runId, new SweepResult
+            {
+                Target = targets[j],
+                VerificationMode = mode,
+                Outcome = outcome,
+                FailureReason = reason
+            });
+        }
+    }
+
+    private void MarkRemainingMissing(Guid runId, List<RouteTarget> targets, RouteOutcome outcome, VerificationMode mode, string reason)
+    {
+        lock (_gate)
+        {
+            if (_activeRunId != runId) return;
+            var recorded = new HashSet<string>(_results.Select(r => r.Id), StringComparer.Ordinal);
+            foreach (var t in targets)
+            {
+                if (recorded.Contains(t.Id)) continue;
+                _results.Add(new SweepResult
+                {
+                    Target = t,
+                    VerificationMode = mode,
+                    Outcome = outcome,
+                    FailureReason = reason
+                });
+            }
+            _completedCount = _results.Count;
+        }
+    }
+
+    private void SetProgress(Guid runId, SweepPhase phase, RouteTarget? target, string activity)
+    {
+        lock (_gate)
+        {
+            if (_activeRunId != runId) return;
             _phase = phase;
             _currentTarget = target;
             _activity = activity;
         }
     }
 
-    private void FinishClean(string activity)
+    private void FinishClean(Guid runId, string activity)
     {
         lock (_gate)
         {
+            if (_activeRunId != runId) return;
             _isRunning = false;
+            _isStopping = false;
             _phase = SweepPhase.Idle;
             _currentTarget = null;
             _activity = activity;
             _activeProvider = null;
+            _activeRunId = null;
+            _activeTask = null;
         }
     }
 
-    private void FinalizeRunLog(bool completed)
+    private void FinalizeRunLog(bool completed, Guid? runId)
     {
         bool shouldLog;
         SweepRun run;
         lock (_gate)
         {
+            if (runId.HasValue && _activeRunId.HasValue && _activeRunId != runId) return;
             shouldLog = _keepLogForRun && _results.Count > 0;
             run = new SweepRun
             {
                 StartedAt = _startedAt ?? DateTimeOffset.UtcNow,
                 Provider = _activeProviderKind,
                 Baseline = _baseline,
-                Results = _results.ToArray()
+                Results = _results.ToArray(),
+                StopReason = _stopReason
             };
         }
 
@@ -487,7 +729,7 @@ public sealed class SweepEngine
             {
                 _logBanner = completed
                     ? $"Sweep saved to {path}"
-                    : $"Saved the {run.Results.Count} routes tested before stopping.";
+                    : $"Saved {run.Results.Count} recorded routes before stopping.";
             }
         }
         catch (Exception ex)

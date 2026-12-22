@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "routesweep-dual-app-parity-v1",
+  "createdDate": "2026-12-22",
+  "surfshark": {
+    "clustersJson": [
+      {"country":"Germany","countryCode":"DE","location":"Frankfurt","connectionName":"de-fra-st001.prod.surfshark.com","type":"static"},
+      {"country":"Germany","countryCode":"DE","location":"Frankfurt","connectionName":"de-fra.prod.surfshark.com","type":"generic"},
+      {"country":"Germany","countryCode":"DE","location":"Frankfurt","connectionName":"de-fra.prod.surfshark.com","type":"generic"},
+      {"country":"Turkey","countryCode":"TR","location":"Istanbul","connectionName":"tr-ist.prod.surfshark.com","type":"generic"},
+      {"country":"Netherlands","countryCode":"NL","location":"Amsterdam","connectionName":"nl-ams.prod.surfshark.com","type":"generic"}
+    ],
+    "expectedClusterCount": 4,
+    "expectedStandardCount": 3,
+    "expectedStaticCount": 1,
+    "expectedCityCount": 3,
+    "expectedCountryCount": 3,
+    "expectedFrankfurtCityRepresentative": "de-fra.prod.surfshark.com",
+    "expectedDirectTestableProtocols": ["dausos", "openvpntcp"],
+    "expectedRequiresTunnelProtocols": ["wireguard", "openvpnudp"]
+  },
+  "windscribe": {
+    "locationsJson": {
+      "data": {
+        "locations": {
+          "1": {
+            "name": "US East",
+            "country_code": "US",
+            "continent": "NA",
+            "pops": [
+              {"name": "New York - Empire", "status": 1, "is_premium": 0},
+              {"name": "New York - Empire", "status": 1, "is_premium": 0},
+              {"name": "Offline POP - Dead", "status": 0, "is_premium": 0}
+            ]
+          },
+          "2": {
+            "name": "Canada West",
+            "country_code": "CA",
+            "continent": "NA",
+            "pops": [
+              {"name": "Vancouver - Stanley", "status": 1, "is_premium": 1}
+            ]
+          }
+        }
+      }
+    },
+    "cliLocationsNew": "Best Location\nUS East - New York - Empire\nUS East - Ashburn - Bles Park\nCanada West - Vancouver - Stanley (Pro)\nUK - London - Crumpets\n",
+    "cliStatusLegacy": "{\"ts\":12345,\"msg\":\"boot\"}\nLogin state: Logged in\nConnect state: Disconnected\n",
+    "cliStatusNew2258": "{\"tm\":\"2026-12-22 10:00:00\",\"lvl\":\"info\",\"msg\":\"IPC\"}\nLogin: Logged in\nConnection: Connected: Turkey - Istanbul\nIP: 198.51.100.20\nInternet: Available\n",
+    "cliStatusMalformed": "<<<corrupted garbage without key values>>>\n",
+    "cliStatusEmpty": "   \n\n",
+    "expectedJsonPopCount": 2,
+    "expectedCliPopCount": 4
+  },
+  "expressvpn": {
+    "regionsRaw": "smart\narmenia\nalgeria\nturkey\nczech-republic\nbosnia-and-herzegovina\ntrinidad-and-tobago\nsaint-lucia\nchina\nmacau\nmyanmar\ngaming-europe\ngermany-frankfurt-1\ngermany-frankfurt-2\nusa-new-york\nindia-(via-uk)\narmenia\n",
+    "statusNew1431": "Connected to germany-frankfurt-1\nProtocol in use: lightwayudp\n",
+    "statusDisconnected": "Not connected\n",
+    "statusMalformed": "???unexpected output???\n",
+    "statusEmpty": "",
+    "expectedRegionCount": 15
+  },
+  "parityPlan": {
+    "windscribeLocations": [
+      {"id":"DE|Frankfurt|Castle","city":"Frankfurt","node":"Castle","country":"Germany","countryCode":"DE","continent":"EU","isPremium":false},
+      {"id":"DE|Frankfurt|Wurstchen","city":"Frankfurt","node":"Wurstchen","country":"Germany","countryCode":"DE","continent":"EU","isPremium":false}
+    ],
+    "expectedCityTcp443Count": 1,
+    "expectedDatacenterTcp443And80Count": 4
+  }
+}

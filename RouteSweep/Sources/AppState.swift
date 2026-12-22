@@ -1,9 +1,7 @@
+import Combine
 import Foundation
 import SwiftUI
 
-/// How finely the server list is broken up. A city usually has several
-/// datacenters behind it, and they do not fail together — sweeping each one
-/// separately is often what finds the route that survives.
 enum Granularity: String, CaseIterable, Identifiable {
     case city
     case datacenter
@@ -18,9 +16,6 @@ enum Granularity: String, CaseIterable, Identifiable {
     }
 }
 
-/// Which of the two interfaces is on screen. Simple is for someone who has
-/// never had a reason to think about protocols or ports; it drives the same
-/// engine, on settings chosen for them.
 enum UIMode: String, CaseIterable, Identifiable {
     case simple
     case advanced
@@ -35,8 +30,6 @@ enum UIMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// How much work the simple interface is allowed to do on the user's behalf.
-/// Each one is a real preset over granularity, protocols, ports and probes.
 enum SimpleDepth: String, CaseIterable, Identifiable {
     case quick
     case thorough
@@ -55,22 +48,66 @@ enum SimpleDepth: String, CaseIterable, Identifiable {
     var blurb: String {
         switch self {
         case .quick:
-            return "One server per city, over the settings almost everything accepts. "
-                + "Minutes rather than an hour."
+            return "One standard server per city over the primary testable protocol. Fast overview."
         case .thorough:
-            return "Every datacenter in the countries below, over both TCP and UDP. "
-                + "This is what finds the routes the quick pass misses."
+            return "Every server in the picked countries over all primary testable protocols."
         case .careful:
-            return "Everything Thorough does, plus a real page load through each tunnel. "
-                + "Slower, and it is the one that catches a route which connects but carries nothing."
+            return "Every server over all testable protocols and common ports with full probes."
         }
     }
 }
 
+enum QuickRegionFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case nearby = "Nearby"
+    case europe = "Europe"
+    case americas = "Americas"
+    case asia = "Asia-Pacific"
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .all: return "All"
+        case .nearby: return "Nearby"
+        case .europe: return "Europe"
+        case .americas: return "Americas"
+        case .asia: return "Asia"
+        }
+    }
+
+    func matches(_ location: VPNLocation) -> Bool {
+        switch self {
+        case .all: return true
+        case .nearby:
+            return ["Turkey", "United Arab Emirates", "Armenia", "Georgia", "Qatar", "Cyprus", "Azerbaijan", "Oman", "Bahrain", "Saudi Arabia", "Egypt", "Greece", "Bulgaria"]
+                .contains(location.country)
+        case .europe:
+            let cont = location.continent.lowercased()
+            if cont.contains("europe") || cont == "eu" { return true }
+            return ["Germany", "Netherlands", "France", "United Kingdom", "Sweden", "Switzerland", "Austria", "Italy", "Spain", "Poland", "Finland", "Norway", "Denmark", "Ireland", "Belgium", "Czech Republic", "Romania", "Hungary", "Portugal"]
+                .contains(location.country)
+        case .americas:
+            let cont = location.continent.lowercased()
+            if cont.contains("america") || cont == "na" || cont == "sa" { return true }
+            return ["United States", "Canada", "Mexico", "Brazil", "Argentina", "Chile", "Colombia"]
+                .contains(location.country)
+        case .asia:
+            let cont = location.continent.lowercased()
+            if cont.contains("asia") || cont.contains("pacific") || cont.contains("oceania") || cont == "as" || cont == "oc" { return true }
+            return ["Singapore", "Japan", "Hong Kong", "South Korea", "Taiwan", "India", "Australia", "New Zealand", "Thailand", "Malaysia", "Vietnam"]
+                .contains(location.country)
+        }
+    }
+}
+
+enum PendingConsentAction: Equatable {
+    case sweep
+    case lazySweep
+}
+
 private let uiModeDefaultsKey = "routesweep.uiMode"
 
-/// One selectable line in the server list. In city mode this stands for every
-/// datacenter in that city; in datacenter mode for a single machine.
 struct LocationRow: Identifiable, Hashable {
     let id: String
     let representative: VPNLocation
@@ -82,9 +119,8 @@ struct LocationRow: Identifiable, Hashable {
     var flag: String? { representative.flag }
 }
 
-/// How location picks survive a change of granularity or interface mode.
-/// Pure so the rule can be checked by `script/check_harness.py` and reused by
-/// both list layouts.
+/// Pure selection translation policy shared across Simple, Advanced, and granularity changes.
+/// Always picks a standard (non-static) representative first when mapping city -> datacenter.
 enum RouteSelectionPolicy {
     static func cityKey(_ location: VPNLocation) -> String {
         "\(location.countryCode)|\(location.city)"
@@ -94,7 +130,7 @@ enum RouteSelectionPolicy {
                                             locations: [VPNLocation]) -> String? {
         locations
             .filter { cityKey($0) == key }
-            .sorted { ($0.country, $0.city, $0.node) < ($1.country, $1.city, $1.node) }
+            .sorted(by: VPNLocation.canonicalSort)
             .first?.id
     }
 
@@ -127,6 +163,8 @@ final class AppState: ObservableObject {
     }
     @Published private(set) var status: ProviderStatus = .unavailable
     @Published private(set) var providerStatuses: [ProviderKind: ProviderStatus] = [:]
+    @Published private(set) var activeSystemVPNName: String? = nil
+    @Published private(set) var catalogMetadata: CatalogMetadata = .empty
     @Published private(set) var isRefreshing = false
 
     var providerManagesSystemTunnel: Bool { provider.managesSystemTunnel }
@@ -140,29 +178,63 @@ final class AppState: ObservableObject {
         return nil
     }
 
+    /// Name of any active VPN (either a tracked client or any system macOS VPN interface).
+    var activeVPNDisplayName: String? {
+        if let active = activeConnectedVPN { return active.kind.displayName }
+        return activeSystemVPNName
+    }
+
     var detectedClientsCount: Int {
-        ProviderKind.allCases.filter { providerStatuses[$0]?.installed == true }.count
+        ProviderKind.allCases.filter { providerStatuses[$0]?.isClientInstalled == true }.count
     }
 
     // MARK: Locations
 
     @Published private(set) var locations: [VPNLocation] = []
-    @Published var selectedKeys: Set<String> = []
+    @Published var selectedKeys: Set<String> = [] {
+        didSet {
+            guard selectedKeys != oldValue else { return }
+            savePersistedSelection()
+        }
+    }
     @Published var searchText: String = ""
+    @Published var regionFilter: QuickRegionFilter = .all
     @Published var granularity: Granularity = .city {
         didSet {
             guard granularity != oldValue else { return }
             translateSelection(from: oldValue, to: granularity)
+            savePersistedSelection()
         }
     }
 
     private var suppressGranularityTranslation = false
+    private var suppressSimpleSync = false
+
+    private struct AdvancedSelectionSnapshot {
+        let provider: ProviderKind
+        let granularity: Granularity
+        let selectedKeys: Set<String>
+        let selectedProtocols: Set<String>
+        let selectedPorts: Set<Int>
+    }
+    private var savedAdvancedSelection: AdvancedSelectionSnapshot?
+    private var simpleSelectionDirty = false
 
     // MARK: Protocols
 
     @Published private(set) var protocols: [ProtocolOption] = []
-    @Published var selectedProtocols: Set<String> = ["tcp"]
-    @Published var selectedPorts: Set<Int> = [443]
+    @Published var selectedProtocols: Set<String> = ["dausos"] {
+        didSet {
+            guard selectedProtocols != oldValue else { return }
+            savePersistedSelection()
+        }
+    }
+    @Published var selectedPorts: Set<Int> = [443] {
+        didSet {
+            guard selectedPorts != oldValue else { return }
+            savePersistedSelection()
+        }
+    }
 
     // MARK: Sweep settings
 
@@ -170,36 +242,73 @@ final class AppState: ObservableObject {
     @Published var probeHost: String = "1.1.1.1"
     @Published var probeURL: String = "https://www.cloudflare.com/cdn-cgi/trace"
 
-    // MARK: Messaging
+    // MARK: Messaging & explicit live-tunnel consent
 
     @Published var banner: String?
+    @Published var pendingConsentAction: PendingConsentAction? = nil
 
     // MARK: Interface mode
 
-    @Published var uiMode: UIMode =
-        UIMode(rawValue: UserDefaults.standard.string(forKey: uiModeDefaultsKey) ?? "") ?? .simple {
+    @Published var uiMode: UIMode = .simple {
         didSet {
             guard uiMode != oldValue else { return }
-            UserDefaults.standard.set(uiMode.rawValue, forKey: uiModeDefaultsKey)
+            if !suppressSelectionPersistence {
+                defaults.set(uiMode.rawValue, forKey: uiModeDefaultsKey)
+            }
             if uiMode == .advanced {
                 enterAdvancedMode()
             } else {
-                prepareSimpleMode()
+                enterSimpleModePreservingSelection()
             }
         }
     }
 
-    /// Advanced is where individual datacenters are chosen. Open it on the
-    /// datacenter list while keeping the exact route that was already picked
-    /// (one representative per city) instead of dropping the selection.
+    /// Advanced opens on individual datacenters while preserving the user's exact picks.
     private func enterAdvancedMode() {
-        guard granularity == .city else { return }
+        if let saved = savedAdvancedSelection,
+           saved.provider == providerKind,
+           !simpleSelectionDirty {
+            suppressGranularityTranslation = true
+            granularity = saved.granularity
+            suppressGranularityTranslation = false
+            selectedKeys = saved.selectedKeys
+            selectedProtocols = saved.selectedProtocols
+            selectedPorts = saved.selectedPorts
+            pruneSelectionKeys()
+            return
+        }
+        guard granularity == .city else {
+            pruneSelectionKeys()
+            return
+        }
         let mapped = RouteSelectionPolicy.representativeDatacenterIDs(
             forCityKeys: selectedKeys, locations: locations)
         suppressGranularityTranslation = true
         granularity = .datacenter
         suppressGranularityTranslation = false
         if !selectedKeys.isEmpty { selectedKeys = mapped }
+        pruneSelectionKeys()
+    }
+
+    /// Switching Advanced -> Simple preserves the user's picked countries and saves
+    /// their exact datacenter picks so switching right back never loses work.
+    private func enterSimpleModePreservingSelection() {
+        savedAdvancedSelection = AdvancedSelectionSnapshot(
+            provider: providerKind,
+            granularity: granularity,
+            selectedKeys: selectedKeys,
+            selectedProtocols: selectedProtocols,
+            selectedPorts: selectedPorts
+        )
+        simpleSelectionDirty = false
+
+        let pickedCountries = Set(selectedRows.map(\.country))
+        if !pickedCountries.isEmpty {
+            suppressSimpleSync = true
+            simpleCountries = pickedCountries
+            suppressSimpleSync = false
+        }
+        prepareSimpleMode()
     }
 
     private func translateSelection(from oldGranularity: Granularity, to newGranularity: Granularity) {
@@ -215,17 +324,21 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// The countries the simple interface is pointed at, by display name.
     @Published var simpleCountries: Set<String> = [] {
         didSet {
             guard simpleCountries != oldValue else { return }
-            applySimpleCountries()
+            if !suppressSimpleSync {
+                simpleSelectionDirty = true
+                applySimpleCountries()
+            }
+            savePersistedSelection()
         }
     }
 
     @Published var simpleDepth: SimpleDepth = .quick {
         didSet {
             guard simpleDepth != oldValue else { return }
+            simpleSelectionDirty = true
             applySimplePreset()
         }
     }
@@ -234,49 +347,124 @@ final class AppState: ObservableObject {
 
     static let keepLogDefaultsKey = "routesweep.keepLog"
 
-    /// Whether a sweep should leave a markdown record of itself behind. Off by
-    /// default: it writes a file outside the app, so it is the user's call.
-    @Published var keepLog: Bool =
-        UserDefaults.standard.bool(forKey: keepLogDefaultsKey) {
+    @Published var keepLog: Bool = false {
         didSet {
             guard keepLog != oldValue else { return }
-            UserDefaults.standard.set(keepLog, forKey: Self.keepLogDefaultsKey)
+            if !suppressSelectionPersistence {
+                defaults.set(keepLog, forKey: Self.keepLogDefaultsKey)
+            }
         }
     }
 
-    /// A spread of nearby and well-connected countries, used only until the
-    /// user picks for themselves.
     static let starterCountries = [
         "Turkey", "United Arab Emirates", "Armenia", "Georgia",
-        "Germany", "Netherlands", "France", "Qatar",
+        "Germany", "Netherlands", "France",
     ]
 
     let engine = SweepEngine()
 
-    private var provider: any VPNProvider { ProviderRegistry.provider(for: providerKind) }
+    let defaults: UserDefaults
+    var providerOverrides: [ProviderKind: any VPNProvider] = [:]
+    var skipSystemVPNProbe: Bool = false
+
+    private func resolvedProvider(for kind: ProviderKind) -> any VPNProvider {
+        providerOverrides[kind] ?? ProviderRegistry.provider(for: kind)
+    }
+
+    private var allProviders: [any VPNProvider] {
+        ProviderKind.allCases.map { resolvedProvider(for: $0) }
+    }
+
+    private var provider: any VPNProvider { resolvedProvider(for: providerKind) }
     private var hasLoaded = false
     private var lazyDeadlineTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var refreshGeneration: Int = 0
+    private var engineSink: AnyCancellable?
+    private var suppressSelectionPersistence = false
+
+    init(
+        defaults: UserDefaults = .standard,
+        providerOverrides: [ProviderKind: any VPNProvider] = [:],
+        skipSystemVPNProbe: Bool = false
+    ) {
+        self.defaults = defaults
+        self.providerOverrides = providerOverrides
+        self.skipSystemVPNProbe = skipSystemVPNProbe
+        self.suppressSelectionPersistence = true
+        self.uiMode = UIMode(rawValue: defaults.string(forKey: uiModeDefaultsKey) ?? "") ?? .simple
+        self.keepLog = defaults.bool(forKey: Self.keepLogDefaultsKey)
+        self.suppressSelectionPersistence = false
+        // Critical: forward nested SweepEngine changes so SwiftUI stays live on every tick.
+        engineSink = engine.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        restorePersistedSelection(for: providerKind)
+    }
+
+    private func selectionKey(for provider: ProviderKind) -> String {
+        "routesweep.selection.\(provider.rawValue)"
+    }
+
+    func savePersistedSelection() {
+        guard !suppressSelectionPersistence else { return }
+        let snap = PersistedProviderSelection(
+            provider: providerKind,
+            granularityRaw: granularity.rawValue,
+            selectedKeys: Array(selectedKeys).sorted(),
+            selectedProtocols: Array(selectedProtocols).sorted(),
+            selectedPorts: Array(selectedPorts).sorted(),
+            simpleCountries: Array(simpleCountries).sorted()
+        )
+        if let data = try? JSONEncoder().encode(snap) {
+            defaults.set(data, forKey: selectionKey(for: providerKind))
+        }
+    }
+
+    func restorePersistedSelection(for provider: ProviderKind) {
+        guard let data = defaults.data(forKey: selectionKey(for: provider)),
+              let snap = try? JSONDecoder().decode(PersistedProviderSelection.self, from: data) else {
+            return
+        }
+        suppressSelectionPersistence = true
+        suppressGranularityTranslation = true
+        suppressSimpleSync = true
+        if let g = Granularity(rawValue: snap.granularityRaw) {
+            granularity = g
+        }
+        selectedKeys = Set(snap.selectedKeys)
+        if !snap.selectedProtocols.isEmpty {
+            selectedProtocols = Set(snap.selectedProtocols)
+        }
+        selectedPorts = Set(snap.selectedPorts)
+        simpleCountries = Set(snap.simpleCountries)
+        suppressSimpleSync = false
+        suppressGranularityTranslation = false
+        suppressSelectionPersistence = false
+    }
 
     // MARK: - Lifecycle
 
     func loadIfNeeded() async {
         guard !hasLoaded else { return }
         hasLoaded = true
-        // A reopened Advanced window must start on the datacenter list, not
-        // the city-grouped default it was saved over.
         if uiMode == .advanced, granularity == .city {
             suppressGranularityTranslation = true
             granularity = .datacenter
             suppressGranularityTranslation = false
         }
         await refreshAll()
+        if Task.isCancelled && locations.isEmpty {
+            hasLoaded = false
+        }
     }
 
     func probeAllProviders() async {
+        let list = allProviders
         let probed: [(ProviderKind, ProviderStatus)] = await withTaskGroup(
             of: (ProviderKind, ProviderStatus).self
         ) { group in
-            for p in ProviderRegistry.all {
+            for p in list {
                 group.addTask {
                     let st = await p.probeStatus()
                     return (p.kind, st)
@@ -288,98 +476,167 @@ final class AppState: ObservableObject {
             }
             return pairs
         }
+        let sysVPN: String? = skipSystemVPNProbe ? nil : await VPNClientLocator.activeSystemVPNServiceName()
+        guard !Task.isCancelled else { return }
         var map = providerStatuses
         for (k, st) in probed {
             map[k] = st
         }
         providerStatuses = map
+        activeSystemVPNName = sysVPN
     }
 
     func refreshAll() async {
+        refreshGeneration += 1
+        let gen = refreshGeneration
+        let targetKind = providerKind
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            if refreshGeneration == gen {
+                isRefreshing = false
+            }
+        }
 
         await probeAllProviders()
+        guard !Task.isCancelled, refreshGeneration == gen, providerKind == targetKind else { return }
 
-        let active = provider
+        let active = resolvedProvider(for: targetKind)
+        let activeStatus: ProviderStatus
         if let cached = providerStatuses[active.kind] {
-            status = cached
+            activeStatus = cached
         } else {
-            status = await active.probeStatus()
+            activeStatus = await active.probeStatus()
         }
-        locations = await active.loadLocations()
-        protocols = await active.protocolOptions()
+        let catalog = await active.loadCatalog()
+        let protoList = await active.protocolOptions()
 
-        // Drop selections that this provider does not offer.
-        let validProtocols = Set(protocols.map(\.id))
-        selectedProtocols.formIntersection(validProtocols)
-        if selectedProtocols.isEmpty, let first = protocols.first {
+        guard !Task.isCancelled, refreshGeneration == gen, providerKind == targetKind else { return }
+
+        status = activeStatus
+        catalogMetadata = catalog.metadata
+        protocols = protoList
+
+        let testableIDs = Set(protocols.filter {
+            active.managesSystemTunnel ? $0.availability == .liveTunnel : $0.availability == .directReachable
+        }.map(\.id))
+        selectedProtocols.formIntersection(testableIDs)
+        if selectedProtocols.isEmpty, let first = protocols.first(where: { testableIDs.contains($0.id) }) {
             selectedProtocols = [first.id]
         }
         selectedPorts.formIntersection(Set(availablePorts))
-
-        if locations.isEmpty, status.installed {
-            banner = "No server list came back from \(active.displayName)."
-        } else if !status.installed {
-            banner = status.detail
-        } else {
-            banner = nil
+        if selectedPorts.isEmpty, !availablePorts.isEmpty {
+            selectedPorts = availablePorts.contains(443) ? [443] : [availablePorts[0]]
         }
 
-        // A simple-mode preset applied before the protocol list arrived would
-        // have pinned ports nothing offers, so it is re-derived here.
-        prepareSimpleMode()
+        if catalog.metadata.state.isFailure {
+            // Do NOT silently replace a valid selection or pretend catalog load succeeded with 0 servers.
+            locations = catalog.locations
+            banner = catalog.metadata.state.failureReason
+                ?? catalog.metadata.note
+                ?? "Failed to load server list for \(active.displayName)."
+        } else {
+            locations = catalog.locations
+            pruneSelectionKeys()
+
+            if activeStatus.cliState == .incompatible || activeStatus.cliState == .untrustedPathRejected {
+                banner = activeStatus.advisory ?? activeStatus.detail
+            } else if locations.isEmpty, status.installed {
+                banner = catalogMetadata.note ?? "No server list came back from \(active.displayName)."
+            } else if !status.installed {
+                banner = status.detail
+            } else {
+                banner = nil
+            }
+
+            if uiMode == .simple {
+                prepareSimpleMode()
+            } else if selectedKeys.isEmpty && !locations.isEmpty {
+                pruneSelectionKeys()
+            }
+            savePersistedSelection()
+        }
+    }
+
+    private func pruneSelectionKeys() {
+        guard !locations.isEmpty else { return }
+        let valid = Set(rowsForSelection.map(\.id))
+        let pruned = selectedKeys.intersection(valid)
+        if pruned != selectedKeys {
+            selectedKeys = pruned
+        }
     }
 
     // MARK: - Simple interface
 
-    /// Everything the simple interface needs in place: somewhere to look, and
-    /// settings that match the depth it is set to.
     func prepareSimpleMode() {
         guard uiMode == .simple else { return }
 
+        let known = Set(countries)
+        let filteredSimple = simpleCountries.intersection(known)
+        if filteredSimple != simpleCountries {
+            suppressSimpleSync = true
+            simpleCountries = filteredSimple
+            suppressSimpleSync = false
+        }
+
         if simpleCountries.isEmpty {
-            let known = Set(countries)
-            simpleCountries.formUnion(Self.starterCountries.filter(known.contains))
-            // Nothing off the starter list is on offer; take a few rather than
-            // leaving the user facing a dead button.
-            if simpleCountries.isEmpty { simpleCountries.formUnion(countries.prefix(4)) }
+            var defaults = Set(Self.starterCountries.filter(known.contains))
+            if defaults.isEmpty { defaults = Set(countries.prefix(4)) }
+            suppressSimpleSync = true
+            simpleCountries = defaults
+            suppressSimpleSync = false
         }
 
         applySimplePreset()
     }
 
-    /// Turns the three simple choices into the engine's real settings.
     func applySimplePreset() {
         let depth = simpleDepth
-        granularity = depth == .quick ? .city : .datacenter
+        let targetGranularity: Granularity = (depth == .quick) ? .city : .datacenter
+        if granularity != targetGranularity {
+            suppressGranularityTranslation = true
+            granularity = targetGranularity
+            suppressGranularityTranslation = false
+        }
 
-        let supported = Set(protocols.map(\.id))
+        let testable = protocols.filter {
+            providerManagesSystemTunnel ? $0.availability == .liveTunnel : $0.availability == .directReachable
+        }
+        let supported = Set(testable.map(\.id))
         var wanted: Set<String>
         switch depth {
-        case .quick: wanted = ["tcp", "wireguard", "openvpntcp"]
-        case .thorough: wanted = ["tcp", "udp", "wireguard", "openvpntcp", "openvpnudp"]
-        case .careful: wanted = supported
+        case .quick:
+            if !providerManagesSystemTunnel {
+                wanted = supported.contains("dausos") ? ["dausos"] : (supported.contains("openvpntcp") ? ["openvpntcp"] : supported)
+            } else {
+                wanted = ["wireguard", "lightwayudp", "tcp"]
+            }
+        case .thorough:
+            if !providerManagesSystemTunnel {
+                wanted = supported
+            } else {
+                wanted = ["wireguard", "lightwayudp", "lightwaytcp", "tcp", "udp", "openvpntcp"]
+            }
+        case .careful:
+            wanted = supported
         }
         wanted.formIntersection(supported)
-        if depth == .quick, providerKind == .surfshark, supported.contains("openvpntcp") {
-            wanted = ["openvpntcp"]
+        if wanted.isEmpty, let first = testable.first {
+            wanted = [first.id]
         }
-        selectedProtocols = wanted.isEmpty ? supported : wanted
+        selectedProtocols = wanted
 
-        // Derived from the protocol choice above, so it is read after it.
         if availablePorts.isEmpty {
-            // Provider with no port axis: one route per protocol.
             selectedPorts = []
         } else {
             let preferred: Set<Int>
             switch depth {
             case .quick: preferred = [443]
             case .thorough: preferred = [443, 80, 1194]
-            case .careful: preferred = Set(commonPorts)
+            case .careful: preferred = Set(commonPorts.isEmpty ? availablePorts : commonPorts)
             }
             let pinned = preferred.intersection(Set(availablePorts))
-            selectedPorts = pinned.isEmpty ? Set(availablePorts) : pinned
+            selectedPorts = pinned.isEmpty ? Set(availablePorts.prefix(1)) : pinned
         }
 
         switch depth {
@@ -401,18 +658,18 @@ final class AppState: ObservableObject {
         applySimpleCountries()
     }
 
-    /// Re-applies the simple picks. Selection keys are not comparable across
-    /// granularities, so this runs again after any change to either.
     func applySimpleCountries() {
         searchText = ""
+        regionFilter = .all
         selectedKeys.removeAll()
         let known = Set(countries)
+        let allRows = rowsForSelection
         for country in simpleCountries.sorted() where known.contains(country) {
-            select(country: country)
+            let keys = allRows.filter { $0.country == country }.map(\.id)
+            selectedKeys.formUnion(keys)
         }
     }
 
-    /// Countries the provider offers, each with a flag where it has a code.
     var countryChoices: [(name: String, flag: String?)] {
         var flags: [String: String] = [:]
         for loc in locations {
@@ -422,39 +679,48 @@ final class AppState: ObservableObject {
     }
 
     private func resetForProviderChange() {
+        refreshTask?.cancel()
+        savedAdvancedSelection = nil
+        simpleSelectionDirty = false
+        suppressSelectionPersistence = true
         selectedKeys.removeAll()
         selectedProtocols = []
         selectedPorts = []
+        simpleCountries = []
+        suppressSelectionPersistence = false
+        restorePersistedSelection(for: providerKind)
         locations = []
+        catalogMetadata = .empty
         protocols = []
         status = .unavailable
         banner = nil
         engine.clearResults()
-        Task { await refreshAll() }
+        refreshTask = Task { [weak self] in
+            await self?.refreshAll()
+        }
     }
 
     // MARK: - Locations
 
-    /// Every location the provider can be swept against, grouped and filtered.
-    var rows: [LocationRow] { groupedRows(matching: searchText) }
+    /// Every location matching the active search text and region filter.
+    var rows: [LocationRow] { groupedRows(matching: searchText, region: regionFilter) }
 
-    /// Pure, so it can be called from a view body without touching published
-    /// state. A getter that wrote to `searchText` to see the unfiltered list
-    /// would re-invalidate the view on every read and never settle.
-    private func groupedRows(matching query: String) -> [LocationRow] {
+    private func groupedRows(matching query: String, region: QuickRegionFilter = .all) -> [LocationRow] {
+        let regionLocations = region == .all ? locations : locations.filter { region.matches($0) }
         let grouped: [LocationRow]
 
         switch granularity {
         case .city:
             var byCity: [String: [VPNLocation]] = [:]
-            for loc in locations {
-                byCity["\(loc.countryCode)|\(loc.city)", default: []].append(loc)
+            for loc in regionLocations {
+                byCity[RouteSelectionPolicy.cityKey(loc), default: []].append(loc)
             }
             grouped = byCity.map { key, members in
-                LocationRow(id: key, representative: members[0], members: members)
+                let sortedMembers = members.sorted(by: VPNLocation.canonicalSort)
+                return LocationRow(id: key, representative: sortedMembers[0], members: sortedMembers)
             }
         case .datacenter:
-            grouped = locations.map {
+            grouped = regionLocations.map {
                 LocationRow(id: $0.id, representative: $0, members: [$0])
             }
         }
@@ -468,8 +734,7 @@ final class AppState: ObservableObject {
         }
 
         return filtered.sorted {
-            ($0.representative.country, $0.representative.city)
-                < ($1.representative.country, $1.representative.city)
+            VPNLocation.canonicalSort($0.representative, $1.representative)
         }
     }
 
@@ -481,8 +746,6 @@ final class AppState: ObservableObject {
         selectedKeys.formUnion(rows.map(\.id))
     }
 
-    /// One representative datacenter per visible country — handy when a country
-    /// list is long and a full per-datacenter sweep would take too long.
     func selectOnePerVisibleCountry() {
         var seen = Set<String>()
         for row in rows where seen.insert(row.country).inserted {
@@ -491,12 +754,10 @@ final class AppState: ObservableObject {
     }
 
     func select(country: String) {
-        let keys = rows.filter { $0.country == country }.map(\.id)
+        let keys = rowsForSelection.filter { $0.country == country }.map(\.id)
         selectedKeys.formUnion(keys)
     }
 
-    /// Picks one representative server per matching country (replacing the current selection)
-    /// and optionally pins specific protocols. Used by the 1-click Quick Start actions.
     func applyQuickStart(countries names: [String], preferProtocolIDs: [String]? = nil) {
         let known = Set(countries)
         let matched = names.filter { known.contains($0) }
@@ -517,8 +778,10 @@ final class AppState: ObservableObject {
         }
 
         if let prefer = preferProtocolIDs {
-            let available = Set(protocols.map(\.id))
-            let valid = Set(prefer.filter { available.contains($0) })
+            let testable = Set(protocols.filter {
+                providerManagesSystemTunnel ? $0.availability == .liveTunnel : $0.availability == .directReachable
+            }.map(\.id))
+            let valid = Set(prefer.filter { testable.contains($0) })
             if !valid.isEmpty {
                 selectedProtocols = valid
             }
@@ -528,76 +791,63 @@ final class AppState: ObservableObject {
     func clearSelection() { selectedKeys.removeAll() }
 
     var selectedRows: [LocationRow] {
-        let index = Dictionary(uniqueKeysWithValues: rowsForSelection.map { ($0.id, $0) })
-        return selectedKeys.compactMap { index[$0] }
+        let index = Dictionary(rowsForSelection.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return selectedKeys.compactMap { index[$0] }.sorted {
+            VPNLocation.canonicalSort($0.representative, $1.representative)
+        }
     }
 
-    /// Built from the unfiltered list so that narrowing the search box does
-    /// not silently drop locations that are already selected.
-    private var rowsForSelection: [LocationRow] { groupedRows(matching: "") }
+    private var rowsForSelection: [LocationRow] { groupedRows(matching: "", region: .all) }
 
     // MARK: - Ports
 
-    /// Ports offered by at least one selected protocol.
     var availablePorts: [Int] {
         let ports = protocols
-            .filter { selectedProtocols.contains($0.id) }
+            .filter { selectedProtocols.contains($0.id) && $0.availability.isTestable }
             .flatMap(\.ports)
         return Array(Set(ports)).sorted()
     }
 
-    /// Ports that appear in most protocols — the ones worth trying first.
     var commonPorts: [Int] {
         let counts = protocols
-            .filter { selectedProtocols.contains($0.id) }
+            .filter { selectedProtocols.contains($0.id) && $0.availability.isTestable }
             .flatMap(\.ports)
             .reduce(into: [Int: Int]()) { $0[$1, default: 0] += 1 }
         return counts.filter { $0.value >= 3 }.keys.sorted()
     }
 
-    // MARK: - Route generation
+    // MARK: - Route generation (single source of truth)
 
-    var targets: [RouteTarget] {
-        let rows = selectedRows
-        guard !rows.isEmpty, !selectedProtocols.isEmpty else { return [] }
-        let active = provider
-        var out: [RouteTarget] = []
-        var seen = Set<String>()
+    var planSummary: RoutePlanSummary {
+        RoutePlanBuilder.build(
+            provider: providerKind,
+            managesSystemTunnel: providerManagesSystemTunnel,
+            locations: locations,
+            protocols: protocols,
+            selectedKeys: selectedKeys,
+            perDatacenter: granularity == .datacenter,
+            selectedProtocols: selectedProtocols,
+            selectedPorts: selectedPorts
+        )
+    }
 
-        for row in rows {
-            let pins: [(VPNLocation, String)] = granularity == .city
-                ? [(row.representative, active.kind == .surfshark ? row.representative.connectID : row.representative.cityConnectID)]
-                : row.members.map { ($0, $0.connectID) }
+    var targets: [RouteTarget] { planSummary.targets }
 
-            for (location, identifier) in pins {
-                for proto in protocols where selectedProtocols.contains(proto.id) {
-                    if proto.ports.isEmpty {
-                        // Provider with no port axis.
-                        append(&out, &seen, RouteTarget(
-                            provider: active.kind, location: location,
-                            identifier: identifier, proto: proto.id, port: nil
-                        ))
-                    } else {
-                        for port in proto.ports where selectedPorts.contains(port) {
-                            append(&out, &seen, RouteTarget(
-                                provider: active.kind, location: location,
-                                identifier: identifier, proto: proto.id, port: port
-                            ))
-                        }
-                    }
-                }
-            }
+    var routeCountBreakdownText: String {
+        let plan = planSummary
+        let total = plan.targets.count
+        if total == 0 { return "0 routes" }
+        let locWord = granularity == .city ? "city" : "server"
+        let locPlural = granularity == .city ? "cities" : "servers"
+        let locPart = "\(plan.locationCount) \(plan.locationCount == 1 ? locWord : locPlural)"
+        let protoPart = "\(plan.testableProtocolCount) proto"
+        if plan.activePortCount > 0 {
+            let portPart = "\(plan.activePortCount) \(plan.activePortCount == 1 ? "port" : "ports")"
+            return "\(total) \(total == 1 ? "route" : "routes") (\(locPart) · \(protoPart) · \(portPart))"
         }
-        return out
+        return "\(total) \(total == 1 ? "route" : "routes") (\(locPart) × \(protoPart))"
     }
 
-    private func append(_ out: inout [RouteTarget], _ seen: inout Set<String>, _ target: RouteTarget) {
-        guard !seen.contains(target.id) else { return }
-        seen.insert(target.id)
-        out.append(target)
-    }
-
-    /// Rough wall-clock estimate: direct probe (~2.2s) or connect + probes + teardown.
     var estimatedSeconds: Double {
         if !provider.managesSystemTunnel {
             return Double(targets.count) * 2.2
@@ -611,9 +861,52 @@ final class AppState: ObservableObject {
         return Double(targets.count) * perRoute
     }
 
-    // MARK: - Running
+    // MARK: - Running & Explicit Live-Tunnel Consent
 
-    /// Populates a smart 10-minute worldwide sweep excluding Israel (`IL`).
+    /// Safe entry point for UI buttons and keyboard shortcuts (`⌘R`):
+    /// Direct checks (Surfshark) start immediately; live-tunnel providers ALWAYS require explicit user consent.
+    func requestStartSweep() {
+        guard !engine.isRunning, !engine.isStopping else { return }
+        guard status.isDrivable else {
+            banner = status.advisory ?? "\(providerKind.displayName) is not ready yet."
+            return
+        }
+        guard !targets.isEmpty else {
+            banner = "Pick at least one location, testable protocol, and port first."
+            return
+        }
+        if providerManagesSystemTunnel {
+            pendingConsentAction = .sweep
+        } else {
+            startSweep()
+        }
+    }
+
+    func requestStartLazySweep() {
+        guard !engine.isRunning, !engine.isStopping else { return }
+        guard status.isDrivable, !locations.isEmpty else {
+            banner = "No eligible servers loaded yet for Lazy Mode."
+            return
+        }
+        if providerManagesSystemTunnel {
+            applyLazyMode()
+            pendingConsentAction = .lazySweep
+        } else {
+            startLazySweep()
+        }
+    }
+
+    func confirmPendingConsent() {
+        guard let action = pendingConsentAction else { return }
+        pendingConsentAction = nil
+        switch action {
+        case .sweep:
+            startSweep()
+        case .lazySweep:
+            startLazySweep()
+        }
+    }
+
     @discardableResult
     func applyLazyMode() -> LazySweepPlan {
         let plan = LazySweepPlanner.plan(
@@ -624,7 +917,9 @@ final class AppState: ObservableObject {
         guard !plan.datacenterIDs.isEmpty else { return plan }
 
         if uiMode == .simple {
+            suppressSimpleSync = true
             simpleCountries = plan.countryNames
+            suppressSimpleSync = false
         }
         selectedKeys = granularity == .city ? plan.cityKeys : plan.datacenterIDs
         if !plan.protocolIDs.isEmpty {
@@ -633,17 +928,17 @@ final class AppState: ObservableObject {
         if !plan.ports.isEmpty {
             selectedPorts = plan.ports
         }
+        pruneSelectionKeys()
         return plan
     }
 
-    /// Runs a 10-minute Lazy Mode sweep with an automatic 600-second wall-clock cap.
     func startLazySweep() {
         let plan = applyLazyMode()
         guard !plan.datacenterIDs.isEmpty, !targets.isEmpty else {
             banner = "No eligible servers loaded yet for Lazy Mode."
             return
         }
-        banner = "Lazy Mode (10 min): automatically testing \(plan.countryNames.count) countries worldwide (Israel excluded)."
+        banner = "Lazy Mode (10 min): testing \(plan.countryNames.count) countries worldwide (Israel excluded)."
         startSweep()
         lazyDeadlineTask?.cancel()
         lazyDeadlineTask = Task { [weak self] in
@@ -651,8 +946,8 @@ final class AppState: ObservableObject {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.engine.isRunning else { return }
-                self.stopSweep()
-                self.banner = "Lazy Mode reached its 10-minute limit — showing the best routes found so far."
+                self.stopSweep(reason: .budgetReached)
+                self.banner = SweepStopReason.budgetReached.detail
             }
         }
     }
@@ -662,7 +957,7 @@ final class AppState: ObservableObject {
         lazyDeadlineTask = nil
         let list = targets
         guard !list.isEmpty else {
-            banner = "Pick at least one location, protocol and port first."
+            banner = "Pick at least one location, testable protocol, and port first."
             return
         }
         banner = nil
@@ -675,17 +970,25 @@ final class AppState: ObservableObject {
         )
     }
 
-    /// Everything the log needs is already in the engine; this only decides
-    /// whether to write it.
     private func sweepDidFinish(completed: Bool) {
+        lazyDeadlineTask?.cancel()
+        lazyDeadlineTask = nil
+        if let reason = engine.stopReason, reason != .completed {
+            banner = "\(reason.title): \(reason.detail)"
+        }
         guard keepLog else { return }
         let run = currentRun()
         guard !run.results.isEmpty else { return }
         do {
             let url = try SweepLog.append(run)
-            banner = completed
+            let logMsg = completed
                 ? "Sweep logged to \(AppPaths.logDirectoryDisplayPath)/\(url.lastPathComponent)"
-                : "Logged the \(run.results.count) routes tested before you stopped."
+                : "Logged \(run.results.count) partial results to \(url.lastPathComponent)."
+            if let existing = banner, !existing.isEmpty {
+                banner = "\(existing) · \(logMsg)"
+            } else {
+                banner = logMsg
+            }
         } catch {
             banner = "The sweep ran, but its log could not be written: \(error.localizedDescription)"
         }
@@ -697,10 +1000,10 @@ final class AppState: ObservableObject {
         NSWorkspace.shared.open(AppPaths.logDirectory)
     }
 
-    func stopSweep() {
+    func stopSweep(reason: SweepStopReason = .userCancelled) {
         lazyDeadlineTask?.cancel()
         lazyDeadlineTask = nil
-        engine.stop()
+        engine.stop(reason: reason)
     }
 
     func measureBaseline() {
@@ -710,25 +1013,45 @@ final class AppState: ObservableObject {
     // MARK: - Server list refresh
 
     func refreshProviderLocations() {
-        isRefreshing = true
+        guard !engine.isRunning, !engine.isStopping else { return }
+        refreshGeneration += 1
+        let gen = refreshGeneration
         let kind = providerKind
-        Task {
-            defer { isRefreshing = false }
+        isRefreshing = true
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.refreshGeneration == gen {
+                    self.isRefreshing = false
+                }
+            }
             do {
                 switch kind {
                 case .windscribe:
                     let count = try await WindscribeProvider.refreshLocations()
-                    locations = await WindscribeProvider().loadLocations()
-                    banner = "Windscribe server list refreshed: \(count) datacenters."
+                    guard !Task.isCancelled, self.refreshGeneration == gen, self.providerKind == kind else { return }
+                    let catalog = await WindscribeProvider().loadCatalog()
+                    self.locations = catalog.locations
+                    self.catalogMetadata = catalog.metadata
+                    self.pruneSelectionKeys()
+                    self.banner = "Windscribe server list refreshed (\(count) remote; \(catalog.locations.count) loaded)."
                 case .surfshark:
                     let count = try await SurfsharkProvider.refreshLocations()
-                    locations = await SurfsharkProvider().loadLocations()
-                    banner = "Surfshark server list refreshed: \(count) clusters."
+                    guard !Task.isCancelled, self.refreshGeneration == gen, self.providerKind == kind else { return }
+                    let catalog = await SurfsharkProvider().loadCatalog()
+                    self.locations = catalog.locations
+                    self.catalogMetadata = catalog.metadata
+                    self.pruneSelectionKeys()
+                    self.banner = "Surfshark server list refreshed: \(count) clusters (\(catalog.metadata.standardServers) standard, \(catalog.metadata.staticServers) static IP)."
                 case .expressvpn:
-                    await refreshAll()
+                    await self.refreshAll()
                 }
+            } catch is CancellationError {
+                return
             } catch {
-                banner = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                guard self.refreshGeneration == gen, self.providerKind == kind else { return }
+                self.banner = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             }
         }
     }

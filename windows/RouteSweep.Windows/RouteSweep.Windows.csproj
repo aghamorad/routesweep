@@ -9,7 +9,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>RouteSweep</AssemblyName>
     <RootNamespace>RouteSweep.Windows</RootNamespace>
-    <Version>0.4.3</Version>
+    <Version>0.4.4</Version>
     <Product>RouteSweep</Product>
     <Company>Made by Morad</Company>
     <Description>RouteSweep — Find the VPN route that survives (Made by Morad)</Description>

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct ProcessOutput: Sendable {
@@ -5,13 +6,13 @@ struct ProcessOutput: Sendable {
     var stderr: String
     var exitCode: Int32
     var timedOut: Bool
+    var cancelled: Bool = false
+    var childPID: Int32 = 0
 
     var combined: String {
         [stdout, stderr].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    /// First meaningful line — provider CLIs are chatty and the useful
-    /// part is nearly always the first line that is not a log record.
     var firstMeaningfulLine: String {
         for raw in combined.split(separator: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
@@ -23,28 +24,23 @@ struct ProcessOutput: Sendable {
     }
 }
 
-enum ProcessError: Error, LocalizedError {
+enum ProcessError: Error, LocalizedError, Equatable {
     case launchFailed(String)
     case timedOut(Double)
+    case cancelled
 
     var errorDescription: String? {
         switch self {
         case .launchFailed(let m): return m
         case .timedOut(let s): return "Timed out after \(Int(s))s"
+        case .cancelled: return "Cancelled"
         }
     }
 }
 
-/// Runs short-lived CLI helpers and waits for them, with a hard timeout.
-///
-/// The provider CLIs are all "fire a command, read the answer" tools. They
-/// are captured whole rather than streamed because their output is small and
-/// parsing is easier against a complete buffer.
+/// Runs short-lived CLI helpers with hard timeouts, prompt cancellation, and zero orphan leaks.
 enum ProcessRunner {
 
-    /// PATH the child sees. A GUI app launched from Finder inherits almost
-    /// nothing, so the usual install locations are prepended explicitly —
-    /// otherwise `expressvpnctl` (in /usr/local/bin) is invisible.
     static let augmentedPATH: String = {
         let extras = [
             "/usr/local/bin",
@@ -65,7 +61,6 @@ enum ProcessRunner {
     private static func makeEnvironment(_ extra: [String: String]?) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = augmentedPATH
-        // Keep provider CLIs from trying to page or colourise their output.
         env["TERM"] = "dumb"
         env["NO_COLOR"] = "1"
         if let extra {
@@ -98,9 +93,14 @@ enum ProcessRunner {
             target = process
             lock.unlock()
 
-            guard let target, target.isRunning else { return }
-            target.terminate()
+            guard let target else { return }
+            terminateProcess(target)
+        }
+
+        func terminateProcess(_ target: Process) {
+            guard target.isRunning else { return }
             let pid = target.processIdentifier
+            target.terminate()
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
                 if target.isRunning && pid > 0 {
                     kill(pid, SIGKILL)
@@ -113,14 +113,18 @@ enum ProcessRunner {
         _ launchPath: String,
         _ arguments: [String] = [],
         timeout: Double = 30,
-        environment: [String: String]? = nil
+        environment: [String: String]? = nil,
+        onSpawn: (@Sendable (Int32) -> Void)? = nil
     ) async throws -> ProcessOutput {
+        if Task.isCancelled {
+            throw CancellationError()
+        }
         let box = ProcessBox()
-        return try await withTaskCancellationHandler {
+        let result: ProcessOutput = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     if box.isCancelled {
-                        continuation.resume(returning: ProcessOutput(stdout: "", stderr: "", exitCode: -15, timedOut: false))
+                        continuation.resume(returning: ProcessOutput(stdout: "", stderr: "", exitCode: -15, timedOut: false, cancelled: true))
                         return
                     }
 
@@ -135,31 +139,12 @@ enum ProcessRunner {
                     process.standardError = errPipe
                     process.standardInput = FileHandle.nullDevice
 
-                    // Read on background queues. A Pipe buffer is ~64 KB and a
-                    // provider that prints more than that while we are still
-                    // waiting for exit would deadlock the whole sweep.
-                    let group = DispatchGroup()
-                    var outData = Data()
-                    var errData = Data()
-                    let lock = NSLock()
-
-                    group.enter()
-                    DispatchQueue.global(qos: .utility).async {
-                        let d = outPipe.fileHandleForReading.readDataToEndOfFile()
-                        lock.lock(); outData = d; lock.unlock()
-                        group.leave()
-                    }
-                    group.enter()
-                    DispatchQueue.global(qos: .utility).async {
-                        let d = errPipe.fileHandleForReading.readDataToEndOfFile()
-                        lock.lock(); errData = d; lock.unlock()
-                        group.leave()
-                    }
-
                     guard box.attach(process) else {
                         try? outPipe.fileHandleForReading.close()
+                        try? outPipe.fileHandleForWriting.close()
                         try? errPipe.fileHandleForReading.close()
-                        continuation.resume(returning: ProcessOutput(stdout: "", stderr: "", exitCode: -15, timedOut: false))
+                        try? errPipe.fileHandleForWriting.close()
+                        continuation.resume(returning: ProcessOutput(stdout: "", stderr: "", exitCode: -15, timedOut: false, cancelled: true))
                         return
                     }
 
@@ -167,57 +152,113 @@ enum ProcessRunner {
                         try process.run()
                     } catch {
                         try? outPipe.fileHandleForReading.close()
+                        try? outPipe.fileHandleForWriting.close()
                         try? errPipe.fileHandleForReading.close()
+                        try? errPipe.fileHandleForWriting.close()
                         continuation.resume(throwing: ProcessError.launchFailed(error.localizedDescription))
                         return
                     }
 
-                    let deadline = Date().addingTimeInterval(timeout)
+                    let spawnedPID = process.processIdentifier
+                    onSpawn?(spawnedPID)
+
+                    // Close parent's write ends immediately so EOF arrives cleanly when child exits.
+                    try? outPipe.fileHandleForWriting.close()
+                    try? errPipe.fileHandleForWriting.close()
+
+                    // Start pipe drainers AFTER process.run() succeeds so no thread ever blocks on an unstarted pipe.
+                    let group = DispatchGroup()
+                    var outData = Data()
+                    var errData = Data()
+                    let dataLock = NSLock()
+
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        let d = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        dataLock.lock(); outData = d; dataLock.unlock()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        let d = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        dataLock.lock(); errData = d; dataLock.unlock()
+                        group.leave()
+                    }
+
+                    // If cancelled right around process.run(), terminate immediately.
+                    if box.isCancelled {
+                        box.terminateProcess(process)
+                    }
+
+                    let exitSem = DispatchSemaphore(value: 0)
+                    process.terminationHandler = { _ in exitSem.signal() }
+                    if !process.isRunning { exitSem.signal() }
+
+                    let deadline = Date().addingTimeInterval(max(0.2, timeout))
                     var timedOut = false
+                    var wasCancelled = false
+
                     while process.isRunning {
                         if box.isCancelled {
+                            wasCancelled = true
                             process.terminate()
-                            Thread.sleep(forTimeInterval: 0.15)
-                            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                            if exitSem.wait(timeout: .now() + 0.2) == .timedOut && process.isRunning {
+                                kill(process.processIdentifier, SIGKILL)
+                            }
                             break
                         }
                         if Date() >= deadline {
                             timedOut = true
                             process.terminate()
-                            // Give it a moment to die politely, then insist.
-                            Thread.sleep(forTimeInterval: 0.4)
-                            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                            if exitSem.wait(timeout: .now() + 0.35) == .timedOut && process.isRunning {
+                                kill(process.processIdentifier, SIGKILL)
+                            }
                             break
                         }
-                        Thread.sleep(forTimeInterval: 0.05)
+                        _ = exitSem.wait(timeout: .now() + 0.04)
                     }
+
                     process.waitUntilExit()
-                    // Bounded pipe drain prevents grandchild FD inheritance from deadlocking indefinitely.
+                    if box.isCancelled { wasCancelled = true }
+
                     if group.wait(timeout: .now() + 0.5) == .timedOut {
                         try? outPipe.fileHandleForReading.close()
                         try? errPipe.fileHandleForReading.close()
                     }
 
-                    lock.lock()
+                    dataLock.lock()
                     let out = outData
                     let err = errData
-                    lock.unlock()
+                    dataLock.unlock()
 
-                    let result = ProcessOutput(
+                    let output = ProcessOutput(
                         stdout: String(decoding: out, as: UTF8.self),
                         stderr: String(decoding: err, as: UTF8.self),
                         exitCode: process.terminationStatus,
-                        timedOut: timedOut
+                        timedOut: timedOut,
+                        cancelled: wasCancelled,
+                        childPID: spawnedPID
                     )
-                    continuation.resume(returning: result)
+                    continuation.resume(returning: output)
                 }
             }
         } onCancel: {
             box.cancel()
         }
+
+        if result.cancelled || Task.isCancelled {
+            throw CancellationError()
+        }
+        return result
     }
 
-    /// Resolve a bare command name against the augmented PATH.
+    /// Returns true if `pid` still exists in the OS process table (`kill(pid, 0)` succeeds or returns EPERM).
+    static func isProcessAlive(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM
+    }
+
     static func which(_ name: String) -> String? {
         if name.hasPrefix("/") {
             return FileManager.default.isExecutableFile(atPath: name) ? name : nil

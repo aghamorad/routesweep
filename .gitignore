@@ -31,3 +31,7 @@ dist/
 windows/**/bin/
 windows/**/obj/
 *.user
+
+# Private local agent handoffs and settings (not release source)
+/what dots did/
+/.claude/

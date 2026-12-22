@@ -21,6 +21,7 @@ struct SearchField: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 10)
@@ -36,8 +37,7 @@ struct SearchField: View {
     }
 }
 
-/// One selectable location, with the node count that the current granularity
-/// would expand it into.
+/// One selectable location, with clear datacenter / static-IP / city-count labels.
 struct LocationRowView: View {
     let row: LocationRow
     let isSelected: Bool
@@ -56,29 +56,43 @@ struct LocationRowView: View {
                     Text(flag).font(.system(size: 12))
                 }
 
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(row.representative.city.isEmpty
-                         ? row.representative.country
-                         : row.representative.city)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
+                        Text(row.representative.city.isEmpty
+                             ? row.representative.country
+                             : row.representative.city)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if granularity == .datacenter && row.representative.isStatic {
+                            Text("Static IP")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(Theme.violet)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Theme.violet.opacity(0.14)))
+                                .fixedSize()
+                        }
+                    }
                     Text(subtitle)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
 
                 Spacer(minLength: 2)
 
                 if granularity == .city, row.isMultiNode {
-                    Text("\(row.nodeCount)")
-                        .font(Theme.metric(10, weight: .semibold))
+                    let staticCount = row.members.filter(\.isStatic).count
+                    Text(staticCount > 0 ? "\(row.nodeCount) (\(staticCount) static)" : "\(row.nodeCount)")
+                        .font(Theme.metric(9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
+                        .padding(.vertical, 1.5)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
-                        .help("\(row.nodeCount) datacenters behind this city")
+                        .fixedSize()
+                        .help("\(row.nodeCount) servers behind \(row.representative.city) — city mode probes the standard cluster")
                 }
             }
             .padding(.horizontal, 8)
@@ -102,8 +116,7 @@ struct LocationRowView: View {
     private var subtitle: String {
         switch granularity {
         case .datacenter:
-            // The node is the actual machine name. Showing the literal word
-            // "node" made every datacenter in a city look identical.
+            // The node is the actual server hostname or datacenter name.
             return row.representative.node.isEmpty
                 ? row.representative.country
                 : "\(row.representative.country) · \(row.representative.node)"
@@ -145,32 +158,50 @@ struct PortChip: View {
     }
 }
 
-/// One protocol card: picks it, and lists the ports it supports.
+/// One protocol card: shows transport, availability honesty badge, description, and ports.
 struct ProtocolCard: View {
     let option: ProtocolOption
     let isSelected: Bool
     @Binding var selectedPorts: Set<Int>
     let onToggle: () -> Void
 
+    private var isTestable: Bool { option.availability.isTestable }
+
+    private var badgeTint: Color {
+        switch option.availability {
+        case .directReachable: return Theme.directSafe
+        case .liveTunnel: return Theme.liveTunnel
+        case .requiresTunnel, .unavailable: return .secondary
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Button(action: onToggle) {
+            Button {
+                guard isTestable else { return }
+                onToggle()
+            } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                    Image(systemName: !isTestable ? "slash.circle" : (isSelected ? "checkmark.square.fill" : "square"))
                         .font(.system(size: 12))
-                        .foregroundStyle(isSelected ? Theme.accent : Color.secondary.opacity(0.6))
+                        .foregroundStyle(!isTestable ? Color.secondary.opacity(0.45) : (isSelected ? Theme.accent : Color.secondary.opacity(0.6)))
                     Text(option.title)
-                        .font(.system(size: 12, weight: .semibold))
-                    Spacer(minLength: 2)
-                    if !option.ports.isEmpty {
-                        Text(option.ports.count == 1 ? "1 port" : "\(option.ports.count) ports")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                    }
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isTestable ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(option.availability.badgeLabel)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(badgeTint.opacity(0.14)))
+                        .fixedSize()
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!isTestable)
 
             if !option.note.isEmpty {
                 Text(option.note)
@@ -179,7 +210,7 @@ struct ProtocolCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if isSelected, !option.ports.isEmpty {
+            if isTestable, isSelected, !option.ports.isEmpty {
                 FlowRow(spacing: 4) {
                     ForEach(option.ports, id: \.self) { port in
                         PortChip(
@@ -190,18 +221,19 @@ struct ProtocolCard: View {
                         )
                     }
                 }
-                .padding(.top, 1)
+                .padding(.top, 2)
             }
         }
         .padding(9)
         .background(
-            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .fill(Theme.cardFill(isSelected))
+            RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous)
+                .fill(isTestable ? Theme.cardFill(isSelected) : Color.primary.opacity(0.025))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .strokeBorder(Theme.cardStroke(isSelected), lineWidth: isSelected ? 0.75 : 0.5)
+            RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous)
+                .strokeBorder(isTestable ? Theme.cardStroke(isSelected) : Color.primary.opacity(0.06), lineWidth: isSelected && isTestable ? 0.75 : 0.5)
         )
+        .opacity(isTestable ? 1.0 : 0.72)
     }
 
     private func toggle(_ port: Int) {
@@ -257,18 +289,18 @@ struct FlowRow: Layout {
 }
 
 /// The question the app asks before a sweep: should this one leave a written
-/// record behind? Answering yes writes a markdown file the user can keep.
+/// record behind? Answering yes appends to a markdown file the user can keep.
 struct KeepLogQuestion: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             Toggle(isOn: $state.keepLog) {
-                Text("Keep a log of what worked?")
+                Text("Keep a log of results")
                     .font(.system(size: 11, weight: .medium))
             }
             .toggleStyle(.checkbox)
-            .help("Writes a markdown file listing the date, the time, and every route tried.")
+            .help("Appends a dated Markdown summary to \(AppPaths.logDirectoryDisplayPath)/route-log.md.")
 
             if state.keepLog {
                 HStack(spacing: 6) {
@@ -285,11 +317,6 @@ struct KeepLogQuestion: View {
                         .buttonStyle(.link)
                         .font(.system(size: 10))
                 }
-                Text("One section per sweep, added to the same file: the date and time, then "
-                     + "every route that carried traffic, by country and protocol, best first.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

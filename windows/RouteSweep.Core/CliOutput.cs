@@ -90,4 +90,27 @@ public static partial class CliOutput
         }
         return list;
     }
+
+    /// <summary>
+    /// Parses strictly comma/whitespace-separated valid TCP/UDP port numbers (1..65535),
+    /// rejecting error/usage prose lines so CLI errors containing numbers never become ports.
+    /// </summary>
+    public static List<int> ParsePortList(string text)
+    {
+        var clean = StripLogLines(text ?? "").Trim();
+        if (string.IsNullOrEmpty(clean)) return new List<int>();
+        var low = clean.ToLowerInvariant();
+        string[] errorMarkers = ["error", "usage:", "unknown", "invalid", "not found", "failed", "warning"];
+        if (errorMarkers.Any(low.Contains)) return new List<int>();
+
+        var list = new List<int>();
+        var seen = new HashSet<int>();
+        foreach (var token in clean.Split([',', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!token.All(char.IsDigit) || !int.TryParse(token, out int n) || n < 1 || n > 65535)
+                return new List<int>();
+            if (seen.Add(n)) list.Add(n);
+        }
+        return list;
+    }
 }

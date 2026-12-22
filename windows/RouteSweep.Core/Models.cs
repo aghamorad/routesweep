@@ -5,7 +5,7 @@ namespace RouteSweep.Core;
 
 public static class BuildInfo
 {
-    public const string CurrentVersion = "0.4.3";
+    public const string CurrentVersion = "0.4.4";
     public const string RepoOwner = "aghamorad";
     public const string RepoName = "routesweep";
     public const string RepoUrl = "https://github.com/aghamorad/routesweep";
@@ -57,6 +57,48 @@ public static class ProviderKindExtensions
     };
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum RouteTransport
+{
+    Tcp,
+    Udp,
+    Tls,
+    Websocket,
+    Ikev2,
+    Unknown
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum ProtocolAvailability
+{
+    DirectReachable,
+    LiveTunnel,
+    RequiresTunnel,
+    Unavailable
+}
+
+public static class ProtocolAvailabilityExtensions
+{
+    public static bool IsTestable(this ProtocolAvailability availability) =>
+        availability is ProtocolAvailability.DirectReachable or ProtocolAvailability.LiveTunnel;
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum VerificationMode
+{
+    DirectReachability,
+    AuthenticatedTunnel
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum RouteOutcome
+{
+    Succeeded,
+    Failed,
+    Skipped,
+    Canceled
+}
+
 public sealed record VpnLocation(
     string Id,
     string City,
@@ -64,11 +106,54 @@ public sealed record VpnLocation(
     string Country,
     string CountryCode,
     string Continent,
-    bool IsPremium)
+    bool IsPremium,
+    string? ConnectIdentifier = null,
+    string ServerType = "standard")
 {
+    public bool IsStatic => string.Equals(ServerType, "static", StringComparison.OrdinalIgnoreCase);
+    public bool IsStandard => string.Equals(ServerType, "standard", StringComparison.OrdinalIgnoreCase);
+
     public string Label => string.IsNullOrEmpty(Node) ? City : $"{City} — {Node}";
-    public string ConnectId => string.IsNullOrEmpty(Node) ? City : Node;
-    public string CityConnectId => string.IsNullOrEmpty(City) ? Country : City;
+
+    public string ConnectId => !string.IsNullOrWhiteSpace(ConnectIdentifier)
+        ? ConnectIdentifier!
+        : (!string.IsNullOrEmpty(Node) ? Node : (!string.IsNullOrEmpty(City) ? City : Id));
+
+    public string CityConnectId => !string.IsNullOrEmpty(City) ? City : ConnectId;
+
+    public string IdentifierFor(ProviderKind provider, bool perDatacenter) => provider switch
+    {
+        ProviderKind.Surfshark or ProviderKind.ExpressVpn => ConnectId,
+        ProviderKind.Windscribe => perDatacenter ? ConnectId : CityConnectId,
+        _ => ConnectId
+    };
+
+    public static List<VpnLocation> NormalizeCatalog(IEnumerable<VpnLocation> raw)
+    {
+        var byId = new Dictionary<string, VpnLocation>(StringComparer.Ordinal);
+        foreach (var loc in raw)
+        {
+            var cleanId = (loc.Id ?? "").Trim();
+            if (string.IsNullOrEmpty(cleanId)) continue;
+            if (byId.TryGetValue(cleanId, out var existing))
+            {
+                if (!existing.IsStandard && loc.IsStandard)
+                    byId[cleanId] = loc;
+            }
+            else
+            {
+                byId[cleanId] = loc;
+            }
+        }
+
+        return byId.Values
+            .OrderBy(l => l.Country, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(l => l.City, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(l => l.IsStandard ? 0 : (l.IsStatic ? 1 : 2))
+            .ThenBy(l => l.Node, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(l => l.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
 }
 
 public sealed record RouteTarget(
@@ -78,7 +163,7 @@ public sealed record RouteTarget(
     string Proto,
     int? Port)
 {
-    public string Id => $"{Provider.ToApiId()}|{Identifier}|{Proto}{(Port.HasValue ? $":{Port.Value}" : "")}";
+    public string Id => $"{Provider.ToApiId()}|{Location.Id}|{Identifier}|{Proto}{(Port.HasValue ? $":{Port.Value}" : "")}";
     public string RouteLabel => Port.HasValue ? $"{Proto}:{Port.Value}" : Proto;
     public string DisplayLabel =>
         $"{(string.IsNullOrEmpty(Location.City) ? Location.Country : Location.City)}" +
@@ -89,7 +174,10 @@ public sealed record ProtocolOption(
     string Id,
     string Title,
     string Note,
-    IReadOnlyList<int> Ports);
+    IReadOnlyList<int> Ports,
+    RouteTransport Transport = RouteTransport.Unknown,
+    ProtocolAvailability Availability = ProtocolAvailability.LiveTunnel,
+    int? DefaultPort = null);
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum RouteVerdict
@@ -110,6 +198,9 @@ public sealed class SweepResult
     public double? PacketLoss { get; set; }
     public double? FetchSeconds { get; set; }
     public bool FetchSucceeded { get; set; }
+    public bool DirectReachable { get; set; }
+    public VerificationMode VerificationMode { get; set; } = VerificationMode.AuthenticatedTunnel;
+    public RouteOutcome Outcome { get; set; } = RouteOutcome.Failed;
     public string? ExitIp { get; set; }
     public string? ExitCountry { get; set; }
     public string? FailureReason { get; set; }
@@ -121,7 +212,17 @@ public sealed class SweepResult
     {
         get
         {
-            if (FailureReason is not null || !FetchSucceeded) return RouteVerdict.Failed;
+            if (Outcome is RouteOutcome.Skipped or RouteOutcome.Canceled) return RouteVerdict.Failed;
+            if (FailureReason is not null) return RouteVerdict.Failed;
+            if (VerificationMode == VerificationMode.AuthenticatedTunnel)
+            {
+                if (!FetchSucceeded) return RouteVerdict.Failed;
+            }
+            else
+            {
+                if (!DirectReachable && !FetchSucceeded) return RouteVerdict.Failed;
+                if (ConnectSeconds is null) return RouteVerdict.Failed;
+            }
             if (PingMs is null) return RouteVerdict.Failed;
             double ping = PingMs.Value;
             double loss = PacketLoss ?? 0.0;
@@ -144,10 +245,22 @@ public sealed class SweepResult
             double connect = ConnectSeconds ?? 30.0;
             double ping = PingMs ?? 900.0;
             double loss = PacketLoss ?? 1.0;
-            double fetch = FetchSeconds ?? 9.0;
+            double fetch = FetchSeconds ?? (VerificationMode == VerificationMode.DirectReachability ? (ConnectSeconds ?? 1.0) : 9.0);
             return connect * 1.0 + ping * 0.5 + loss * 400.0 + fetch * 30.0;
         }
     }
+}
+
+public sealed record SweepAccounting(
+    int Scheduled,
+    int Succeeded,
+    int Failed,
+    int Skipped,
+    int Canceled)
+{
+    public int Completed => Succeeded + Failed + Skipped + Canceled;
+    public int Pending => Math.Max(0, Scheduled - Completed);
+    public bool IsConsistent => Completed + Pending == Scheduled;
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -167,11 +280,22 @@ public static class TunnelStateParser
         var s = (raw ?? "").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(s)) return TunnelState.Unknown;
         if (s.Contains("disconnecting")) return TunnelState.Disconnecting;
-        if (s.Contains("disconnect")) return TunnelState.Disconnected;
+        if (s.Contains("not connected") || s.Contains("disconnect")) return TunnelState.Disconnected;
         if (s.Contains("reconnect") || s.Contains("connecting") || s == "interrupted") return TunnelState.Connecting;
         if (s.Contains("connected")) return TunnelState.Connected;
         return TunnelState.Unknown;
     }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum CliResolutionState
+{
+    Verified,
+    RecoveredAfterMove,
+    Stale,
+    Missing,
+    Incompatible,
+    UntrustedPathRejected
 }
 
 public sealed record ProviderStatus(
@@ -184,16 +308,18 @@ public sealed record ProviderStatus(
     string? Advisory = null,
     string? AppVersion = null,
     string? AppPath = null,
-    bool ManagesSystemTunnel = true)
+    bool ManagesSystemTunnel = true,
+    CliResolutionState CliState = CliResolutionState.Verified)
 {
-    public bool IsDrivable => Installed && LoggedIn;
+    public bool IsDrivable => Installed && LoggedIn && CliState is CliResolutionState.Verified or CliResolutionState.RecoveredAfterMove;
 
     public static ProviderStatus Unavailable(bool managesTunnel = true) => new(
         CliPath: null,
         Installed: false,
         LoggedIn: false,
         Detail: "Client not found",
-        ManagesSystemTunnel: managesTunnel);
+        ManagesSystemTunnel: managesTunnel,
+        CliState: CliResolutionState.Missing);
 }
 
 public sealed class SweepOptions
@@ -224,6 +350,7 @@ public sealed class SweepRun
     public ProviderKind Provider { get; init; }
     public BaselineSample? Baseline { get; init; }
     public IReadOnlyList<SweepResult> Results { get; init; } = Array.Empty<SweepResult>();
+    public string? StopReason { get; init; }
 
     public SweepResult? Best => Results
         .Where(r => r.Verdict != RouteVerdict.Failed)
@@ -243,6 +370,7 @@ public enum SweepPhase
 
 public sealed record SweepSnapshot(
     bool IsRunning,
+    bool IsStopping,
     string Phase,
     string PlainPhase,
     RouteTarget? CurrentTarget,
@@ -252,8 +380,10 @@ public sealed record SweepSnapshot(
     BaselineSample? Baseline,
     DateTimeOffset? StartedAt,
     string? ErrorMessage,
+    string? StopReason,
     string? LogBanner,
     ProviderKind ActiveProvider,
+    SweepAccounting Accounting,
     IReadOnlyList<SweepResult> Results);
 
 public sealed record UpdateCheckResult(
@@ -287,8 +417,10 @@ public static class RouteTargetBuilder
         if (selectedKeys.Count == 0 || selectedProtocols.Count == 0)
             return Array.Empty<RouteTarget>();
 
+        var normalizedLocations = VpnLocation.NormalizeCatalog(allLocations);
+
         var protoLookup = allProtocols
-            .Where(p => selectedProtocols.Contains(p.Id))
+            .Where(p => selectedProtocols.Contains(p.Id) && p.Availability.IsTestable())
             .ToList();
         if (protoLookup.Count == 0)
             return Array.Empty<RouteTarget>();
@@ -301,21 +433,22 @@ public static class RouteTargetBuilder
         IEnumerable<(VpnLocation Loc, string Identifier)> pins;
         if (perDatacenter)
         {
-            pins = allLocations
+            pins = normalizedLocations
                 .Where(l => keySet.Contains(l.Id))
-                .Select(l => (l, l.ConnectId));
+                .Select(l => (l, l.IdentifierFor(provider, perDatacenter: true)));
         }
         else
         {
-            var grouped = allLocations
+            var grouped = normalizedLocations
                 .GroupBy(l => $"{l.CountryCode}|{l.City}", StringComparer.OrdinalIgnoreCase)
                 .Where(g => keySet.Contains(g.Key))
                 .Select(g => g.First());
-            pins = grouped.Select(l => (l, provider == ProviderKind.Surfshark ? l.ConnectId : l.CityConnectId));
+            pins = grouped.Select(l => (l, l.IdentifierFor(provider, perDatacenter: false)));
         }
 
         foreach (var (loc, identifier) in pins)
         {
+            if (string.IsNullOrWhiteSpace(identifier)) continue;
             foreach (var proto in protoLookup)
             {
                 if (proto.Ports.Count == 0)
@@ -379,16 +512,18 @@ public static class LazySweepPlanner
         bool managesSystemTunnel,
         double budgetSeconds = BudgetSeconds)
     {
-        var allowed = locations.Where(l => !IsExcluded(l)).ToList();
+        var normalized = VpnLocation.NormalizeCatalog(locations);
+        var allowed = normalized.Where(l => !IsExcluded(l)).ToList();
         if (allowed.Count == 0)
             return new LazySweepPlan([], [], [], [], 0);
 
+        var testableProtocols = protocols.Where(p => p.Availability.IsTestable()).ToList();
         var chosenProtocols = new List<ProtocolOption>();
         if (!managesSystemTunnel)
         {
-            foreach (var id in new[] { "dausos", "wireguard", "openvpntcp" })
+            foreach (var id in new[] { "dausos", "openvpntcp" })
             {
-                var found = protocols.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+                var found = testableProtocols.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
                 if (found is not null) chosenProtocols.Add(found);
             }
         }
@@ -396,14 +531,14 @@ public static class LazySweepPlanner
         {
             foreach (var token in new[] { "wireguard", "lightway", "stealth", "tcp", "wstunnel", "udp" })
             {
-                var found = protocols.FirstOrDefault(p =>
+                var found = testableProtocols.FirstOrDefault(p =>
                     p.Id.Contains(token, StringComparison.OrdinalIgnoreCase) && !chosenProtocols.Contains(p));
                 if (found is not null) chosenProtocols.Add(found);
                 if (chosenProtocols.Count >= 2) break;
             }
         }
         if (chosenProtocols.Count == 0)
-            chosenProtocols.AddRange(protocols.Take(2));
+            chosenProtocols.AddRange(testableProtocols.Take(2));
 
         var allPorts = chosenProtocols.SelectMany(p => p.Ports).Distinct().OrderBy(p => p).ToList();
         var chosenPorts = allPorts.Contains(443)
@@ -416,10 +551,7 @@ public static class LazySweepPlanner
         int maxLocations = Math.Max(3, (int)Math.Floor(budgetSeconds / secondsPerRoute) / routesPerLocation);
 
         var byCountry = new Dictionary<string, VpnLocation>(StringComparer.OrdinalIgnoreCase);
-        foreach (var loc in allowed
-            .OrderBy(l => l.Country, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.City, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.Node, StringComparer.OrdinalIgnoreCase))
+        foreach (var loc in allowed)
         {
             byCountry.TryAdd(loc.Country, loc);
         }

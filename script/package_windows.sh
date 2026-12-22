@@ -29,7 +29,7 @@ echo "1/4 Running Harness & Drift Checks..."
 python3 "$ROOT_DIR/script/check_harness.py"
 
 echo "2/4 Running RouteSweep.Core Permanent Regression Tests..."
-"$DOTNET" build "$ROOT_DIR/windows/RouteSweep.Core.Tests/RouteSweep.Core.Tests.csproj" -c Release -t:Rebuild -v:q
+"$DOTNET" build "$ROOT_DIR/windows/RouteSweep.Core.Tests/RouteSweep.Core.Tests.csproj" -c Release -t:Rebuild -p:Deterministic=true -p:PathMap="$ROOT_DIR=." -v:q
 "$DOTNET" run --project "$ROOT_DIR/windows/RouteSweep.Core.Tests/RouteSweep.Core.Tests.csproj" -c Release
 
 build_arch() {
@@ -47,6 +47,7 @@ build_arch() {
     -p:IncludeNativeLibrariesForSelfExtract=true \
     -p:EnableCompressionInSingleFile=true \
     -p:DebugType=none -p:DebugSymbols=false \
+    -p:Deterministic=true -p:PathMap="$ROOT_DIR=." \
     -p:RouteSweepCommit="$SHA" \
     -o "$out"
 

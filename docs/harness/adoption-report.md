@@ -34,8 +34,8 @@ Date: `2026-12-02`
 | `dotnet publish windows/RouteSweep.Windows/RouteSweep.Windows.csproj -c Release -r win-arm64 --self-contained true -p:EnableWindowsTargeting=true -p:PublishSingleFile=true` | **PASS** — `PE32+ executable (GUI) Aarch64, for MS Windows` (`65 MB`) |
 | `bash script/typecheck.sh` | **PASS** — `RouteSweep type-check passed` |
 | `bash script/package_release.sh` | **PASS** — Universal `x86_64 + arm64` `.app` + zips packaged & installed to `/Applications/RouteSweep.app` |
-| `python3 /Users/Morad/Skills/anti-slop-design/scripts/scan_ui_slop.py windows/RouteSweep.Windows/wwwroot/index.html` | **PASS** — `0 BAN, 0 WARN, 0 INFO` |
-| `python3 /Users/Morad/Skills/anti-slop-design/scripts/scan_ui_slop.py RouteSweep/Sources` | **PASS** — `0 BAN, 0 WARN` |
+| `python3 "$HOME/Skills/anti-slop-design/scripts/scan_ui_slop.py" windows/RouteSweep.Windows/wwwroot/index.html` | **PASS** — `0 BAN, 0 WARN, 0 INFO` |
+| `python3 "$HOME/Skills/anti-slop-design/scripts/scan_ui_slop.py" RouteSweep/Sources` | **PASS** — `0 BAN, 0 WARN` |
 | Headless Chrome visual verification (`win_tour_step1/4/5`, `win_winner_dark_v2`, `win_advanced_light_v2`, `win_narrow_mobile_v2`) | **PASS** — All 6 views visually inspected; quote-break and wrapping bugs fixed & re-verified |
 
 ## 4. Assumptions, Limits & Unresolved / Manual Follow-Up

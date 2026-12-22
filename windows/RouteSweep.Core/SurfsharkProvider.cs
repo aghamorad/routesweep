@@ -1,11 +1,12 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace RouteSweep.Core;
 
 /// <summary>
 /// Direct non-destructive Surfshark cluster benchmarker for Windows.
-/// Probes Surfshark's live cluster hostnames via IPv4 DNS + TCP 1443/443 handshake + native ICMP ping.
+/// Probes Surfshark's live cluster hostnames via IPv4 DNS + TCP 443/1443 handshake + native ICMP ping.
 /// Never disconnects, modifies, or touches the user's active VPN connection.
 /// </summary>
 public sealed class SurfsharkProvider : IVpnProvider
@@ -16,18 +17,30 @@ public sealed class SurfsharkProvider : IVpnProvider
 
     private static readonly IReadOnlyList<ProtocolOption> Protocols =
     [
-        new("dausos", "Dausos (TLS 443 · Post-Quantum)",
-            "Surfshark's post-quantum protocol. Probes TCP port 443 (Dausos TLS 1.3 control channel) plus live ping/jitter without touching your current VPN.",
-            Array.Empty<int>()),
-        new("wireguard", "WireGuard",
-            "Tests Surfshark server reachability, port 443/1443 readiness, and live ping/jitter without touching your current VPN.",
-            Array.Empty<int>()),
-        new("openvpntcp", "OpenVPN TCP (1443/443)",
-            "Tests direct TCP handshake reachability on Surfshark's OpenVPN TCP port 1443 (with 443 fallback) — ideal for restricted networks.",
-            Array.Empty<int>()),
-        new("openvpnudp", "OpenVPN UDP (1194)",
-            "Tests DNS resolution, ICMP latency/packet loss, and server reachability to each Surfshark cluster.",
-            Array.Empty<int>())
+        new("dausos", "TCP 443 Endpoint Check (Dausos host)",
+            "Direct reachability check on Surfshark's TCP 443 control endpoint plus ICMP ping. Does not establish an authenticated VPN tunnel or touch your active VPN.",
+            Array.Empty<int>(),
+            Transport: RouteTransport.Tls,
+            Availability: ProtocolAvailability.DirectReachable,
+            DefaultPort: 443),
+        new("openvpntcp", "TCP 1443/443 Endpoint Check",
+            "Direct TCP handshake check on Surfshark's port 1443 (fallback 443) plus ICMP ping. Does not establish an authenticated tunnel.",
+            Array.Empty<int>(),
+            Transport: RouteTransport.Tcp,
+            Availability: ProtocolAvailability.DirectReachable,
+            DefaultPort: 1443),
+        new("wireguard", "WireGuard (UDP 51820 · Requires Tunnel)",
+            "WireGuard is UDP-only and silent without authenticated client keys. Surfshark exposes no CLI on desktop, so WireGuard cannot be verified directly without connecting in the Surfshark app.",
+            Array.Empty<int>(),
+            Transport: RouteTransport.Udp,
+            Availability: ProtocolAvailability.RequiresTunnel,
+            DefaultPort: 51820),
+        new("openvpnudp", "OpenVPN UDP (1194 · Requires Tunnel)",
+            "OpenVPN UDP requires an authenticated client handshake. Cannot be verified honestly via direct TCP/ICMP probing.",
+            Array.Empty<int>(),
+            Transport: RouteTransport.Udp,
+            Availability: ProtocolAvailability.RequiresTunnel,
+            DefaultPort: 1194)
     ];
 
     private static string? FindInstallDir() =>
@@ -50,10 +63,10 @@ public sealed class SurfsharkProvider : IVpnProvider
         var tunnel = vpnUp ? TunnelState.Connected : TunnelState.Disconnected;
 
         string detail = exe is null
-            ? "Works without installing · Direct server check"
+            ? "Direct endpoint check · active VPN untouched"
             : tunnel == TunnelState.Connected
-                ? "Connected · Direct check (keeps active VPN)"
-                : "Detected · Direct check (keeps active VPN)";
+                ? "Connected · Direct endpoint check (keeps active VPN)"
+                : "Detected · Direct endpoint check (keeps active VPN)";
 
         return Task.FromResult(new ProviderStatus(
             CliPath: exe ?? AppPaths.CachedSurfsharkLocations,
@@ -73,18 +86,33 @@ public sealed class SurfsharkProvider : IVpnProvider
 
     public Task<IReadOnlyList<VpnLocation>> LoadLocationsAsync(CancellationToken ct = default)
     {
-        if (File.Exists(AppPaths.CachedSurfsharkLocations))
+        // Prefer installed Surfshark app clusters.json when present & newer than cache
+        var installDir = FindInstallDir();
+        var appClusters = VpnClientLocator.FindResourceFile(installDir, "clusters.json");
+
+        DateTime? cacheTime = File.Exists(AppPaths.CachedSurfsharkLocations)
+            ? File.GetLastWriteTimeUtc(AppPaths.CachedSurfsharkLocations)
+            : null;
+        DateTime? appTime = appClusters is not null && File.Exists(appClusters)
+            ? File.GetLastWriteTimeUtc(appClusters)
+            : null;
+
+        if (cacheTime.HasValue && (!appTime.HasValue || cacheTime.Value >= appTime.Value))
         {
             var cached = ParseClustersJson(File.ReadAllText(AppPaths.CachedSurfsharkLocations));
             if (cached.Count > 0) return Task.FromResult<IReadOnlyList<VpnLocation>>(cached);
         }
 
-        var installDir = FindInstallDir();
-        var appClusters = VpnClientLocator.FindResourceFile(installDir, "clusters.json");
         if (appClusters is not null && File.Exists(appClusters))
         {
             var local = ParseClustersJson(File.ReadAllText(appClusters));
             if (local.Count > 0) return Task.FromResult<IReadOnlyList<VpnLocation>>(local);
+        }
+
+        if (File.Exists(AppPaths.CachedSurfsharkLocations))
+        {
+            var cached = ParseClustersJson(File.ReadAllText(AppPaths.CachedSurfsharkLocations));
+            if (cached.Count > 0) return Task.FromResult<IReadOnlyList<VpnLocation>>(cached);
         }
 
         var embedded = ReadEmbeddedResource("RouteSweep.Core.surfshark_clusters.json");
@@ -100,7 +128,7 @@ public sealed class SurfsharkProvider : IVpnProvider
     public async Task<int> RefreshLocationsAsync(CancellationToken ct = default)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(14) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("RouteSweep/0.4.0");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"RouteSweep/{BuildInfo.CurrentVersion}");
 
         try
         {
@@ -141,6 +169,12 @@ public sealed class SurfsharkProvider : IVpnProvider
                 string location = FirstString(item, "location", "city") ?? "";
                 string host = FirstString(item, "connectionName", "hostname", "host", "domain") ?? "";
                 string region = FirstString(item, "region") ?? "";
+                string rawType = (FirstString(item, "type") ?? "").ToLowerInvariant();
+                bool inferredStatic = string.IsNullOrEmpty(rawType)
+                    && Regex.IsMatch(host, @"-st\d+", RegexOptions.IgnoreCase);
+                string serverType = (rawType == "static" || inferredStatic)
+                    ? "static"
+                    : "standard";
 
                 if (string.IsNullOrWhiteSpace(country) || string.IsNullOrWhiteSpace(host)) continue;
 
@@ -151,7 +185,9 @@ public sealed class SurfsharkProvider : IVpnProvider
                     Country: country,
                     CountryCode: countryCode.ToUpperInvariant(),
                     Continent: region,
-                    IsPremium: false));
+                    IsPremium: false,
+                    ConnectIdentifier: host,
+                    ServerType: serverType));
             }
         }
         catch
@@ -159,11 +195,7 @@ public sealed class SurfsharkProvider : IVpnProvider
             return new List<VpnLocation>();
         }
 
-        return list
-            .OrderBy(l => l.Country, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.City, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(l => l.Node, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        return VpnLocation.NormalizeCatalog(list);
     }
 
     public async Task<SweepResult?> ProbeDirectRouteAsync(
@@ -173,7 +205,25 @@ public sealed class SurfsharkProvider : IVpnProvider
         string probeUrl,
         CancellationToken ct = default)
     {
-        var result = new SweepResult { Target = target };
+        var result = new SweepResult
+        {
+            Target = target,
+            VerificationMode = VerificationMode.DirectReachability
+        };
+
+        if (target.Proto is "wireguard" or "openvpnudp")
+        {
+            result.Outcome = RouteOutcome.Skipped;
+            result.FailureReason = $"{target.Proto.ToUpperInvariant()} requires an authenticated VPN tunnel and cannot be verified directly.";
+            return result;
+        }
+        if (target.Proto is not ("dausos" or "openvpntcp"))
+        {
+            result.Outcome = RouteOutcome.Skipped;
+            result.FailureReason = $"Unsupported protocol '{target.Proto}' for Surfshark direct endpoint checks.";
+            return result;
+        }
+
         string hostname = target.Location.Node.Contains('.') ? target.Location.Node : target.Identifier;
         if (!hostname.Contains('.'))
         {
@@ -222,88 +272,25 @@ public sealed class SurfsharkProvider : IVpnProvider
             result.PacketLoss = ping.Loss;
         }
 
-        switch (target.Proto)
+        if (tcpSeconds.HasValue)
         {
-            case "dausos":
-                if (tcpSeconds.HasValue)
-                {
-                    result.ConnectSeconds = tcpSeconds.Value;
-                    result.FetchSeconds = tcpSeconds.Value;
-                    result.FetchSucceeded = true;
-                    if (result.PingMs is null)
-                    {
-                        result.PingMs = tcpSeconds.Value * 1000.0;
-                        result.PacketLoss = 0.0;
-                    }
-                }
-                else
-                {
-                    result.FailureReason = $"TCP port 443 (Dausos control channel) unreachable or filtered on {hostname}";
-                }
-                break;
-
-            case "openvpntcp":
-                if (tcpSeconds.HasValue)
-                {
-                    result.ConnectSeconds = tcpSeconds.Value;
-                    result.FetchSeconds = tcpSeconds.Value;
-                    result.FetchSucceeded = true;
-                    if (result.PingMs is null)
-                    {
-                        result.PingMs = tcpSeconds.Value * 1000.0;
-                        result.PacketLoss = 0.0;
-                    }
-                }
-                else
-                {
-                    result.FailureReason = $"TCP ports 1443/443 unreachable or filtered on {hostname}";
-                }
-                break;
-
-            case "wireguard":
-                if (tcpSeconds.HasValue)
-                {
-                    result.ConnectSeconds = tcpSeconds.Value;
-                    result.FetchSeconds = tcpSeconds.Value;
-                    result.FetchSucceeded = true;
-                    if (result.PingMs is null)
-                    {
-                        result.PingMs = tcpSeconds.Value * 1000.0;
-                        result.PacketLoss = 0.0;
-                    }
-                }
-                else if (ping is not null && ping.Received > 0)
-                {
-                    result.ConnectSeconds = ping.AvgMs / 1000.0;
-                    result.FetchSeconds = ping.AvgMs / 1000.0;
-                    result.FetchSucceeded = true;
-                }
-                else
-                {
-                    result.FailureReason = $"Server unreachable (TCP & ping timed out on {hostname})";
-                }
-                break;
-
-            default:
-                if (ping is not null && ping.Received > 0)
-                {
-                    result.ConnectSeconds = tcpSeconds ?? (ping.AvgMs / 1000.0);
-                    result.FetchSeconds = tcpSeconds ?? (ping.AvgMs / 1000.0);
-                    result.FetchSucceeded = true;
-                }
-                else if (tcpSeconds.HasValue)
-                {
-                    result.ConnectSeconds = tcpSeconds.Value;
-                    result.FetchSeconds = tcpSeconds.Value;
-                    result.PingMs = tcpSeconds.Value * 1000.0;
-                    result.PacketLoss = 0.0;
-                    result.FetchSucceeded = true;
-                }
-                else
-                {
-                    result.FailureReason = $"100% packet loss — {hostname} unreachable";
-                }
-                break;
+            result.ConnectSeconds = tcpSeconds.Value;
+            result.DirectReachable = true;
+            result.FetchSucceeded = false;
+            result.FetchSeconds = null;
+            if (result.PingMs is null)
+            {
+                result.PingMs = tcpSeconds.Value * 1000.0;
+                result.PacketLoss = 0.0;
+            }
+            result.Outcome = RouteOutcome.Succeeded;
+        }
+        else
+        {
+            result.Outcome = RouteOutcome.Failed;
+            result.FailureReason = target.Proto == "dausos"
+                ? $"TCP port 443 (Dausos control channel) unreachable or filtered on {hostname}"
+                : $"TCP ports 1443/443 unreachable or filtered on {hostname}";
         }
 
         return result;
