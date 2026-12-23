@@ -57,6 +57,9 @@ enum UpdateChecker {
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
                   let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                if let fallbackInfo = await checkViaRedirect(current: current) {
+                    return fallbackInfo
+                }
                 return UpdateInfo(updateAvailable: false, currentVersion: current, latestVersion: current,
                                   releaseURL: releasesURL, summary: "You are running the latest version (v\(current)).",
                                   assetName: nil, downloadURL: nil, checksumsURL: nil)
@@ -97,10 +100,58 @@ enum UpdateChecker {
                               releaseURL: html, summary: "You are running the latest version (v\(current)).",
                               assetName: nil, downloadURL: nil, checksumsURL: nil)
         } catch {
+            if let fallbackInfo = await checkViaRedirect(current: current) {
+                return fallbackInfo
+            }
             return UpdateInfo(updateAvailable: false, currentVersion: current, latestVersion: current,
                               releaseURL: releasesURL, summary: "Could not reach GitHub right now (v\(current)).",
                               assetName: nil, downloadURL: nil, checksumsURL: nil)
         }
+    }
+
+    /// Zero-API-quota fallback when `api.github.com` returns HTTP 403/429 (shared NAT/office/tunnel IPs).
+    /// Follows `releases/latest` redirect to `/releases/tag/vX.Y.Z` and reads asset names from `SHA256SUMS.txt`.
+    private static func checkViaRedirect(current: String) async -> UpdateInfo? {
+        var headReq = URLRequest(url: releasesURL, timeoutInterval: 10)
+        headReq.httpMethod = "HEAD"
+        headReq.setValue("RouteSweep/\(current)", forHTTPHeaderField: "User-Agent")
+        guard let (_, resp) = try? await URLSession.shared.data(for: headReq),
+              let http = resp as? HTTPURLResponse,
+              (200...399).contains(http.statusCode),
+              let finalURL = http.url else { return nil }
+        let comps = finalURL.pathComponents
+        guard let idx = comps.firstIndex(of: "tag"), idx + 1 < comps.count else { return nil }
+        let rawTag = comps[idx + 1]
+        let latest = rawTag.hasPrefix("v") || rawTag.hasPrefix("V") ? String(rawTag.dropFirst()) : rawTag
+        guard !latest.isEmpty else { return nil }
+        guard isNewer(latest, than: current) else {
+            return UpdateInfo(updateAvailable: false, currentVersion: current, latestVersion: current,
+                              releaseURL: finalURL, summary: "You are running the latest version (v\(current)).",
+                              assetName: nil, downloadURL: nil, checksumsURL: nil)
+        }
+        guard let sumsURL = URL(string: "https://github.com/aghamorad/routesweep/releases/download/\(rawTag)/SHA256SUMS.txt"),
+              let (sumsData, sumsResp) = try? await URLSession.shared.data(from: sumsURL),
+              let sHttp = sumsResp as? HTTPURLResponse, (200..<300).contains(sHttp.statusCode),
+              let sumsText = String(data: sumsData, encoding: .utf8) else { return nil }
+        var universalAsset: (String, URL)?
+        var armAsset: (String, URL)?
+        for raw in sumsText.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") {
+            let parts = raw.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 2 else { continue }
+            let fname = String(parts.last!).trimmingCharacters(in: CharacterSet(charactersIn: "*"))
+            guard let dl = URL(string: "https://github.com/aghamorad/routesweep/releases/download/\(rawTag)/\(fname)") else { continue }
+            if fname.hasSuffix("-universal.zip") { universalAsset = (fname, dl) }
+            else if fname.hasSuffix("-arm64.zip") && !fname.contains("Windows") { armAsset = (fname, dl) }
+        }
+        #if arch(arm64)
+        let chosen = armAsset ?? universalAsset
+        #else
+        let chosen = universalAsset
+        #endif
+        guard let chosen else { return nil }
+        return UpdateInfo(updateAvailable: true, currentVersion: current, latestVersion: latest,
+                          releaseURL: finalURL, summary: "RouteSweep v\(latest) is ready.",
+                          assetName: chosen.0, downloadURL: chosen.1, checksumsURL: sumsURL)
     }
 
     /// Downloads the verified macOS zip, checks SHA-256 against SHA256SUMS.txt, extracts via `ditto`,

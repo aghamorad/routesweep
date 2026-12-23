@@ -49,6 +49,12 @@ public static class UpdateChecker
                 }
             }
 
+            else
+            {
+                var fb = await CheckViaRedirectAsync(current, http, ct).ConfigureAwait(false);
+                if (fb != null) return fb;
+            }
+
             return new UpdateCheckResult(
                 UpdateAvailable: false,
                 CurrentVersion: current,
@@ -58,6 +64,13 @@ public static class UpdateChecker
         }
         catch
         {
+            try
+            {
+                using var http = CreateHttp(TimeSpan.FromSeconds(10));
+                var fb = await CheckViaRedirectAsync(current, http, ct).ConfigureAwait(false);
+                if (fb != null) return fb;
+            }
+            catch { }
             return new UpdateCheckResult(
                 UpdateAvailable: false,
                 CurrentVersion: current,
@@ -65,6 +78,41 @@ public static class UpdateChecker
                 ReleaseUrl: BuildInfo.ReleasesUrl,
                 Summary: $"Could not reach GitHub right now (running v{current}).");
         }
+    }
+
+    private static async Task<UpdateCheckResult?> CheckViaRedirectAsync(string current, HttpClient http, CancellationToken ct)
+    {
+        try
+        {
+            using var head = new HttpRequestMessage(HttpMethod.Head, BuildInfo.ReleasesUrl);
+            using var resp = await http.SendAsync(head, ct).ConfigureAwait(false);
+            var finalUrl = resp.RequestMessage?.RequestUri?.ToString() ?? "";
+            const string marker = "/releases/tag/";
+            var idx = finalUrl.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return null;
+            var rawTag = finalUrl[(idx + marker.Length)..].Split('?')[0].Trim('/');
+            var latestClean = rawTag.TrimStart('v', 'V').Trim();
+            if (string.IsNullOrEmpty(latestClean)) return null;
+            if (!IsNewerVersion(latestClean, current))
+                return new UpdateCheckResult(false, current, current, finalUrl, $"You are running the latest version (v{current}).");
+
+            var sumsUrl = $"https://github.com/{BuildInfo.RepoOwner}/{BuildInfo.RepoName}/releases/download/{rawTag}/SHA256SUMS.txt";
+            var sumsText = await http.GetStringAsync(sumsUrl, ct).ConfigureAwait(false);
+            string preferred = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "Windows-arm64.zip" : "Windows-x64.zip";
+            string? picked = null;
+            foreach (var raw in sumsText.Split('\n'))
+            {
+                var parts = raw.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 2) continue;
+                var fname = parts[^1].TrimStart('*');
+                if (fname.EndsWith(preferred, StringComparison.OrdinalIgnoreCase)) { picked = fname; break; }
+                if (picked == null && fname.EndsWith("Windows-x64.zip", StringComparison.OrdinalIgnoreCase)) picked = fname;
+            }
+            if (picked == null) return null;
+            var dlUrl = $"https://github.com/{BuildInfo.RepoOwner}/{BuildInfo.RepoName}/releases/download/{rawTag}/{picked}";
+            return new UpdateCheckResult(true, current, latestClean, finalUrl, $"Version {latestClean} is ready to install.", picked, dlUrl, sumsUrl);
+        }
+        catch { return null; }
     }
 
     public static (string? AssetName, string? DownloadUrl, string? ChecksumsUrl) SelectWindowsAsset(
