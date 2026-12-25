@@ -32,6 +32,8 @@ with tempfile.TemporaryDirectory(prefix="dot-acceptance-guard-") as tmp:
         assert code == 0 and json.loads(report.read_text())["passed"]
         code, report = run("owned relaunch", root/"valid", "relaunch")
         assert code == 0 and json.loads(report.read_text())["passed"]
+        subprocess.run(["defaults", "delete", suite], capture_output=True)
+        suite = "com.dot.adversarial.guard." + uuid.uuid4().hex
         with tempfile.TemporaryDirectory(prefix="dot-acceptance-tmp-", dir="/tmp") as explicit_tmp:
             code, report = run("explicit tmp primary", pathlib.Path(explicit_tmp))
             assert code == 0 and json.loads(report.read_text())["passed"]
