@@ -45,13 +45,19 @@ internal static class Program
         Run("Malformed CLI catalogs/ports rejected & ExpressVPN Not activated handled", TestMalformedCatalogPortsAndExpressAuth);
         await RunAsync("Surfshark unsupported protocol skipped honestly instead of probing TCP", TestSurfsharkUnsupportedProtocolSkipped);
 
+        Run("Portfolio: country-scoped cache and distinct unknown-country rows", TestCountryScopedCliCatalog);
+        Run("Portfolio: a globally ambiguous CLI command is not routable", TestAmbiguousCliTarget);
+        await RunAsync("Portfolio: only verified protocol/ports are routable", TestConfirmedCapabilities);
+        await RunAsync("Portfolio: canceled sticky vendor tunnel records a failure", TestStickyTeardown);
+
         Console.WriteLine("===============================================");
         Console.WriteLine($"Passed: {_passed}, Failed: {_failed}");
-        return _failed == 0 ? 0 : 1;
+        return _failed == 0 && _passed > 0 ? 0 : 1;
     }
 
     private static void Run(string name, Action test)
     {
+        if (Environment.GetEnvironmentVariable("ROUTES_QA_CASE_PREFIX") is { Length: > 0 } prefix && !name.StartsWith(prefix, StringComparison.Ordinal)) return;
         try
         {
             test();
@@ -67,6 +73,7 @@ internal static class Program
 
     private static async Task RunAsync(string name, Func<Task> test)
     {
+        if (Environment.GetEnvironmentVariable("ROUTES_QA_CASE_PREFIX") is { Length: > 0 } prefix && !name.StartsWith(prefix, StringComparison.Ordinal)) return;
         try
         {
             await test();
@@ -83,6 +90,66 @@ internal static class Program
     private static void Assert(bool cond, string message)
     {
         if (!cond) throw new Exception(message);
+    }
+
+    private static void TestCountryScopedCliCatalog()
+    {
+        var meta = new VpnLocation("US|Shared|Echo", "Shared", "Echo", "United States", "US", "NA", false);
+        var rows = WindscribeProvider.ParseLocationsFromCliText("North Isles - Shared - Echo (Pro)\nSouth Isles - Shared - Echo", [meta]);
+        Assert(rows.Count == 2 && rows.All(r => r.CountryCode == "" && r.Continent == "")
+            && rows.Single(r => r.Country == "North Isles").IsPremium, $"Cross-country enrichment: {string.Join(", ", rows.Select(r => r.Id))}");
+    }
+
+    private static void TestAmbiguousCliTarget()
+    {
+        var rows = new[] { "GB", "US" }.Select(code => new VpnLocation($"{code}|Shared|Echo", "Shared", "Echo", code, code, "", false)).ToList();
+        var proto = new ProtocolOption("tcp", "TCP", "", [443]);
+        foreach (bool dc in new[] { false, true })
+        {
+            var results = RouteTargetBuilder.Build(ProviderKind.Windscribe, rows, [proto], [dc ? rows[0].Id : "GB|Shared"], dc, ["tcp"], [443]);
+            Assert(results.Count == 0, $"Planned ambiguous CLI command: {string.Join(", ", results.Select(r => r.Identifier))}");
+        }
+    }
+
+    private static async Task TestConfirmedCapabilities()
+    {
+        const string help = "protocol udp, newproto\nprotocol options are not available";
+        var outp = await WindscribeProvider.DiscoverProtocolsAsync(true, help, (id, _) =>
+            Task.FromResult<string?>(id switch { "udp" => "443, 8443", "newproto" => "9443", _ => null }));
+        var live = outp.Where(p => p.Availability == ProtocolAvailability.LiveTunnel).ToList();
+        Assert(live.Select(p => p.Id).SequenceEqual(["udp", "newproto"]) && live[1].Ports.SequenceEqual([9443])
+            && outp.All(p => p.Id != "options"), $"Marked live: {string.Join(", ", live.Select(p => p.Id))}");
+    }
+
+    private sealed class StickyConnectProvider : IVpnProvider
+    {
+        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _connected;
+        public ProviderKind Kind => ProviderKind.Windscribe;
+        public string DisplayName => "Fixture";
+        public bool ManagesSystemTunnel => true;
+        public Task<ProviderStatus> ProbeStatusAsync(CancellationToken ct = default) => Task.FromResult(ProviderStatus.Unavailable(true));
+        public Task<IReadOnlyList<VpnLocation>> LoadLocationsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<VpnLocation>>([]);
+        public Task<IReadOnlyList<ProtocolOption>> ProtocolOptionsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ProtocolOption>>([]);
+        public Task<int> RefreshLocationsAsync(CancellationToken ct = default) => Task.FromResult(0);
+        public Task PrepareAsync(RouteTarget target, CancellationToken ct = default) => Task.CompletedTask;
+        public async Task BeginConnectAsync(RouteTarget target, CancellationToken ct = default) { Entered.SetResult(); await Release.Task; _connected = true; }
+        public Task DisconnectAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task<TunnelState> TunnelStateAsync(CancellationToken ct = default) => Task.FromResult(_connected ? TunnelState.Connected : TunnelState.Disconnected);
+        public Task<SweepResult?> ProbeDirectRouteAsync(RouteTarget t, SweepOptions o, string h, string u, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private static async Task TestStickyTeardown()
+    {
+        var p = new StickyConnectProvider(); var eng = new SweepEngine(disconnectTimeout: 1.0);
+        var loc = new VpnLocation("A","A","A","Canada","CA","",false);
+        eng.Start(p, [new RouteTarget(p.Kind,loc,"A","tcp",443)], new SweepOptions { KeepLog = false }, "", "");
+        await p.Entered.Task.WaitAsync(TimeSpan.FromSeconds(4)); eng.Stop(); p.Release.SetResult();
+        await eng.WaitForIdleAsync();
+        var end = eng.GetSnapshot();
+        Assert(end.StopReason?.Contains("disconnect", StringComparison.OrdinalIgnoreCase) == true && end.ErrorMessage != null,
+            $"Unverified stop reason: {end.StopReason}; error: {end.ErrorMessage ?? "(none)"}");
     }
 
     private static void TestTunnelStateParsing()
@@ -143,10 +210,17 @@ internal static class Program
         Assert(locs.Any(l => l.Country == "United Kingdom" && l.City == "London" && l.CountryCode == "GB"), "UK normalization");
     }
 
+    private static string ReadEmbeddedFixture(string name)
+    {
+        using var stream = typeof(WindscribeProvider).Assembly.GetManifestResourceStream("RouteSweep.Core." + name)
+            ?? throw new InvalidOperationException($"Bundled fixture not found: {name}");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
     private static void TestEmbeddedWindscribeLocations()
     {
-        var prov = new WindscribeProvider();
-        var locs = prov.LoadLocationsAsync().GetAwaiter().GetResult();
+        var locs = WindscribeProvider.ParseLocationsJson(ReadEmbeddedFixture("locations.json"));
         Assert(locs.Count >= 50, $"Expected embedded Windscribe locations >= 50, got {locs.Count}");
     }
 
@@ -193,8 +267,7 @@ internal static class Program
 
     private static void TestEmbeddedSurfsharkClusters()
     {
-        var prov = new SurfsharkProvider();
-        var locs = prov.LoadLocationsAsync().GetAwaiter().GetResult();
+        var locs = SurfsharkProvider.ParseClustersJson(ReadEmbeddedFixture("surfshark_clusters.json"));
         Assert(locs.Count >= 100, $"Expected 100+ embedded Surfshark clusters, got {locs.Count}");
         Assert(locs.Any(l => l.Country == "Turkey"), "Must contain Turkey");
         Assert(locs.Any(l => l.Country == "Germany"), "Must contain Germany");

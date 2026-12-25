@@ -187,61 +187,57 @@ public sealed partial class WindscribeProvider : IVpnProvider
 
     public async Task<IReadOnlyList<ProtocolOption>> ProtocolOptionsAsync(CancellationToken ct = default)
     {
-        bool available = FindCliPath() is not null;
-        var order = new List<string>(ProtocolOrder);
-
-        if (available)
+        var cli = FindCliPath();
+        string? help = null;
+        if (cli is not null)
         {
-            try
-            {
-                var help = await RunCliAsync(["ports", "--help"], 8.0, ct).ConfigureAwait(false);
-                foreach (var raw in help.Replace("\r\n", "\n").Split('\n'))
-                {
-                    var line = raw.Trim();
-                    if (!line.StartsWith("protocol ", StringComparison.OrdinalIgnoreCase)) continue;
-                    var tokens = line["protocol".Length..]
-                        .ToLowerInvariant()
-                        .Split([',', ' ', '\t', '|', '/'], StringSplitOptions.RemoveEmptyEntries)
-                        .Where(t => t.All(char.IsLetterOrDigit));
-                    foreach (var tok in tokens)
-                    {
-                        if (!order.Contains(tok)) order.Add(tok);
-                    }
-                }
-            }
-            catch { }
+            try { help = await RunCliAsync(["ports", "--help"], 8.0, ct).ConfigureAwait(false); }
+            catch (Exception) when (!ct.IsCancellationRequested) { }
+        }
+        return await DiscoverProtocolsAsync(cli is not null, help, async (id, token) =>
+        {
+            if (cli is null) return null;
+            var output = await ProcessRunner.RunAsync(cli, ["ports", id], 8.0, token).ConfigureAwait(false);
+            return !output.TimedOut && output.ExitCode == 0 ? output.Stdout : null;
+        }, ct).ConfigureAwait(false);
+    }
+
+    public static async Task<IReadOnlyList<ProtocolOption>> DiscoverProtocolsAsync(bool available, string? help,
+        Func<string, CancellationToken, Task<string?>> readPorts, CancellationToken ct = default)
+    {
+        var order = new List<string>(ProtocolOrder);
+        foreach (var raw in (help ?? "").Split('\n'))
+        {
+            var line = raw.Trim().ToLowerInvariant();
+            if (!line.StartsWith("protocol ", StringComparison.Ordinal)) continue;
+            var ids = line["protocol ".Length..].Split(',').Select(id => id.Trim()).ToArray();
+            if (!ids.All(id => id.Length is >= 1 and <= 40 && id[0] is >= 'a' and <= 'z'
+                && id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_'))) continue;
+            foreach (var id in ids)
+                if (order.Count < 32 && !order.Contains(id)) order.Add(id);
         }
 
         var list = new List<ProtocolOption>();
         foreach (var proto in order)
         {
-            int[] ports = FallbackPorts.TryGetValue(proto, out var fp) ? fp : Array.Empty<int>();
+            ct.ThrowIfCancellationRequested();
+            string? output = null;
             if (available)
             {
-                try
-                {
-                    var cli = FindCliPath();
-                    if (cli is not null)
-                    {
-                        var outp = await ProcessRunner.RunAsync(cli, ["ports", proto], 8.0, ct).ConfigureAwait(false);
-                        if (!outp.TimedOut && outp.ExitCode == 0)
-                        {
-                            var live = CliOutput.ParsePortList(outp.Stdout);
-                            if (live.Count > 0) ports = live.ToArray();
-                        }
-                    }
-                }
-                catch { }
+                try { output = await readPorts(proto, ct).ConfigureAwait(false); }
+                catch (Exception) when (!ct.IsCancellationRequested) { }
             }
-
+            var live = CliOutput.ParsePortList(output ?? "");
+            bool verified = live.Count != 0;
+            if (!verified && !FallbackPorts.ContainsKey(proto)) continue;
+            var ports = verified ? live.ToArray() : FallbackPorts[proto];
             list.Add(new ProtocolOption(
-                Id: proto,
-                Title: PrettyProto(proto),
-                Note: ProtocolNotes.TryGetValue(proto, out var note) ? note : "Protocol reported by your installed Windscribe client.",
-                Ports: ports,
-                Transport: TransportFor(proto),
-                Availability: available ? ProtocolAvailability.LiveTunnel : ProtocolAvailability.Unavailable,
-                DefaultPort: ports.Length > 0 ? ports[0] : null));
+                Id: proto, Title: PrettyProto(proto),
+                Note: verified ? ProtocolNotes.GetValueOrDefault(proto, "Reported by your installed Windscribe client.")
+                    : "Ports not confirmed by the installed client. This protocol will not be tested.",
+                Ports: ports, Transport: TransportFor(proto),
+                Availability: verified ? ProtocolAvailability.LiveTunnel : ProtocolAvailability.Unavailable,
+                DefaultPort: verified ? ports[0] : null));
         }
         return list;
     }
@@ -382,7 +378,7 @@ public sealed partial class WindscribeProvider : IVpnProvider
                                      premEl.GetInt32() == 1;
 
                     list.Add(new VpnLocation(
-                        Id: $"{code}|{city}|{node}",
+                        Id: string.IsNullOrEmpty(code) ? $"cli|{country}|{city}|{node}" : $"{code}|{city}|{node}",
                         City: city,
                         Node: node,
                         Country: country,
@@ -410,7 +406,7 @@ public sealed partial class WindscribeProvider : IVpnProvider
         {
             foreach (var m in metadata)
             {
-                metaByCityNode.TryAdd($"{m.City}|{m.Node}", m);
+                metaByCityNode.TryAdd($"{m.Country}|{m.City}|{m.Node}", m);
                 metaByCountry.TryAdd(m.Country, m);
             }
         }
@@ -438,7 +434,7 @@ public sealed partial class WindscribeProvider : IVpnProvider
             string city = parts[1];
             string node = parts.Length >= 3 ? string.Join(" - ", parts.Skip(2)) : "";
 
-            metaByCityNode.TryGetValue($"{city}|{node}", out var exactMeta);
+            metaByCityNode.TryGetValue($"{country}|{city}|{node}", out var exactMeta);
             metaByCountry.TryGetValue(country, out var countryMeta);
             string code = !string.IsNullOrEmpty(initialCode)
                 ? initialCode

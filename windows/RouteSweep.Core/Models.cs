@@ -119,6 +119,8 @@ public sealed record VpnLocation(
         ? ConnectIdentifier!
         : (!string.IsNullOrEmpty(Node) ? Node : (!string.IsNullOrEmpty(City) ? City : Id));
 
+    public string CityKey => $"{(string.IsNullOrEmpty(CountryCode) ? Country : CountryCode)}|{City}";
+
     public string CityConnectId => !string.IsNullOrEmpty(City) ? City : ConnectId;
 
     public string IdentifierFor(ProviderKind provider, bool perDatacenter) => provider switch
@@ -420,7 +422,8 @@ public static class RouteTargetBuilder
         var normalizedLocations = VpnLocation.NormalizeCatalog(allLocations);
 
         var protoLookup = allProtocols
-            .Where(p => selectedProtocols.Contains(p.Id) && p.Availability.IsTestable())
+            .Where(p => selectedProtocols.Contains(p.Id) && p.Availability == (provider == ProviderKind.Surfshark
+                ? ProtocolAvailability.DirectReachable : ProtocolAvailability.LiveTunnel))
             .ToList();
         if (protoLookup.Count == 0)
             return Array.Empty<RouteTarget>();
@@ -440,15 +443,20 @@ public static class RouteTargetBuilder
         else
         {
             var grouped = normalizedLocations
-                .GroupBy(l => $"{l.CountryCode}|{l.City}", StringComparer.OrdinalIgnoreCase)
+                .GroupBy(l => l.CityKey, StringComparer.OrdinalIgnoreCase)
                 .Where(g => keySet.Contains(g.Key))
                 .Select(g => g.First());
             pins = grouped.Select(l => (l, l.IdentifierFor(provider, perDatacenter: false)));
         }
 
+        var ambiguous = provider == ProviderKind.Windscribe
+            ? normalizedLocations.GroupBy(l => l.IdentifierFor(provider, perDatacenter), StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Select(l => perDatacenter ? l.Id : l.CityKey).Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any())
+                .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (loc, identifier) in pins)
         {
-            if (string.IsNullOrWhiteSpace(identifier)) continue;
+            if (string.IsNullOrWhiteSpace(identifier) || ambiguous.Contains(identifier)) continue;
             foreach (var proto in protoLookup)
             {
                 if (proto.Ports.Count == 0)

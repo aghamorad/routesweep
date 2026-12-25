@@ -1427,6 +1427,8 @@ const DEPTH_BLURBS = {
 const app = {
   version: '0.4.2',
   provider: 'surfshark',
+  catalogGeneration: 0,
+  consentFor: null,
   uiMode: localStorage.getItem('rs.uiMode') || 'simple',
   simpleDepth: 'quick',
   granularity: 'city',
@@ -1594,11 +1596,17 @@ function initDefaultSelections() {
 
 // --- Provider & Mode Switching ---
 async function selectProvider(kind) {
-  if (app.snapshot.isRunning || app.provider === kind) return;
+  if (app.snapshot.isRunning || app.snapshot.isStopping || app.provider === kind) return;
+  const gen = ++app.catalogGeneration;
   app.provider = kind;
+  app.consentFor = null;
+  app.locations = []; app.protocols = []; app.selectedKeys.clear();
+  app.managesSystemTunnel = kind !== 'surfshark';
+  renderAll();
   hideBanner();
   try {
     const data = await api('/api/provider/data?provider=' + encodeURIComponent(kind));
+    if (gen !== app.catalogGeneration || app.provider !== kind) return;
     app.managesSystemTunnel = data.managesSystemTunnel;
     app.supportsPorts = data.supportsPorts;
     app.locations = data.locations || [];
@@ -1607,12 +1615,13 @@ async function selectProvider(kind) {
     app.selectedKeys.clear();
     initDefaultSelections();
     await api('/api/sweep/clear', { method: 'POST' });
+    if (gen !== app.catalogGeneration || app.provider !== kind) return;
     app.snapshot.results = [];
     app.snapshot.completedCount = 0;
     app.snapshot.totalCount = 0;
     renderAll();
   } catch (err) {
-    showBanner(err.message, true);
+    if (gen === app.catalogGeneration && app.provider === kind) showBanner(err.message, true);
   }
 }
 
@@ -1643,7 +1652,7 @@ function enterAdvancedMode() {
     const stillWanted = new Set();
     const chosenCity = new Set();
     for (const loc of app.locations) {
-      const key = `${loc.countryCode}|${loc.city}`;
+      const key = locationCityKey(loc);
       if (app.selectedKeys.has(key) && !chosenCity.has(key)) {
         chosenCity.add(key);
         stillWanted.add(loc.id);
@@ -1661,7 +1670,7 @@ function setSimpleDepth(depth) {
 }
 
 function isProtocolTestable(p) {
-  return !p.availability || p.availability === 'DirectReachable' || p.availability === 'LiveTunnel';
+  return p.availability === (app.managesSystemTunnel ? 'LiveTunnel' : 'DirectReachable');
 }
 
 function applySimplePreset() {
@@ -1740,11 +1749,11 @@ function setGranularity(g) {
   if (old === 'city' && g === 'datacenter') {
     // Manual toggle: expand each picked city to every datacenter inside it.
     for (const loc of app.locations) {
-      if (oldKeys.has(`${loc.countryCode}|${loc.city}`)) next.add(loc.id);
+      if (oldKeys.has(locationCityKey(loc))) next.add(loc.id);
     }
   } else if (old === 'datacenter' && g === 'city') {
     for (const loc of app.locations) {
-      if (oldKeys.has(loc.id)) next.add(`${loc.countryCode}|${loc.city}`);
+      if (oldKeys.has(loc.id)) next.add(locationCityKey(loc));
     }
   }
   app.granularity = g;
@@ -1823,12 +1832,31 @@ function getCountryChoices() {
     .map(([name, code]) => ({ name, code }));
 }
 
+function locationCityKey(loc) { return `${loc.countryCode || loc.country}|${loc.city}`; }
+
+function commandName(loc) {
+  const id = loc.connectIdentifier || loc.node || loc.city || loc.id;
+  return app.provider === 'windscribe' && app.granularity === 'city' ? (loc.city || id) : id;
+}
+
+function sharedCommands() {
+  const names = new Map(), shared = new Set();
+  if (app.provider !== 'windscribe') return shared;
+  for (const loc of app.locations) {
+    const name = (commandName(loc) || '').toLowerCase();
+    const id = (app.granularity === 'city' ? locationCityKey(loc) : loc.id).toLowerCase();
+    if (names.has(name) && names.get(name) !== id) shared.add(name);
+    else names.set(name, id);
+  }
+  return shared;
+}
+
 function getGroupedRows(query) {
   let rows;
   if (app.granularity === 'city') {
     const byCity = new Map();
     for (const loc of app.locations) {
-      const key = `${loc.countryCode}|${loc.city}`;
+      const key = locationCityKey(loc);
       if (!byCity.has(key)) byCity.set(key, { id: key, representative: loc, members: [] });
       byCity.get(key).members.push(loc);
     }
@@ -1865,7 +1893,7 @@ function getGroupedRows(query) {
 function getAvailablePorts() {
   const set = new Set();
   for (const p of app.protocols) {
-    if (!app.selectedProtocols.has(p.id)) continue;
+    if (!isProtocolTestable(p) || !app.selectedProtocols.has(p.id)) continue;
     for (const port of (p.ports || [])) set.add(port);
   }
   return Array.from(set).sort((a, b) => a - b);
@@ -1874,11 +1902,13 @@ function getAvailablePorts() {
 function computeTargetCount() {
   const rows = getGroupedRows('').filter(r => app.selectedKeys.has(r.id));
   if (!rows.length || !app.selectedProtocols.size) return 0;
+  const shared = sharedCommands();
   let count = 0;
   for (const r of rows) {
+    if (!commandName(r.representative) || shared.has(commandName(r.representative).toLowerCase())) continue;
     const pins = app.granularity === 'city' ? 1 : r.members.length;
     for (const p of app.protocols) {
-      if (!app.selectedProtocols.has(p.id)) continue;
+      if (!isProtocolTestable(p) || !app.selectedProtocols.has(p.id)) continue;
       if (!p.ports || !p.ports.length) count += pins;
       else count += pins * p.ports.filter(port => app.selectedPorts.has(port)).length;
     }
@@ -2052,7 +2082,9 @@ function renderRunControls() {
 
   const btn = document.getElementById('runActionBtn');
   const label = document.getElementById('runActionLabel');
-  if (running) {
+  if (app.snapshot.isStopping) {
+    btn.className = 'primary-btn'; btn.disabled = true; label.textContent = 'Stopping…';
+  } else if (running) {
     btn.className = 'primary-btn danger';
     btn.disabled = false;
     label.textContent = 'Stop sweep';
@@ -2069,7 +2101,10 @@ function renderRunControls() {
   } else if (!st.loggedIn) {
     hint = st.advisory || `Open ${display}, sign in, then press Refresh.`;
   } else if (count === 0) {
-    hint = 'Choose at least one country above to begin.';
+    const shared = sharedCommands();
+    hint = getGroupedRows('').some(r => app.selectedKeys.has(r.id) && shared.has((commandName(r.representative) || '').toLowerCase()))
+      ? 'The VPN client uses the same command for more than one selected location. Choose another server.'
+      : 'Choose an available server and protocol to begin.';
   } else if (!app.managesSystemTunnel) {
     hint = `Checks ${count} Surfshark ${count === 1 ? 'cluster' : 'clusters'} directly (${est}) without touching your active VPN.`;
   } else {
@@ -2333,6 +2368,7 @@ function handleRunOrStop() {
     const activePrefix = app.activeVpn ? `${app.activeVpn} is connected right now and will be disconnected while testing. ` : '';
     document.getElementById('vpnGuardBody').textContent =
       `${activePrefix}Running a live tunnel sweep on ${display} connects and disconnects tunnels one by one. Surfshark Direct Check tests servers without touching your active VPN.`;
+    app.consentFor = { provider: app.provider, generation: app.catalogGeneration };
     openModal('vpnGuardModal');
     return;
   }
@@ -2346,7 +2382,8 @@ function switchToSurfsharkFromGuard() {
 
 function confirmLiveTunnelSweep() {
   closeModal('vpnGuardModal');
-  startSweepNow();
+  const consent = app.consentFor; app.consentFor = null;
+  if (consent && consent.provider === app.provider && consent.generation === app.catalogGeneration) startSweepNow();
 }
 
 async function startSweepNow() {
@@ -2422,32 +2459,39 @@ function stopPolling() {
 }
 
 async function refreshAll() {
+  const kind = app.provider, gen = ++app.catalogGeneration;
   hideBanner();
   try {
     const provs = await api('/api/providers');
+    if (gen !== app.catalogGeneration || app.provider !== kind) return;
     applyProviderStatuses(provs);
-    const data = await api('/api/provider/data?provider=' + encodeURIComponent(app.provider));
+    const data = await api('/api/provider/data?provider=' + encodeURIComponent(kind));
+    if (gen !== app.catalogGeneration || app.provider !== kind) return;
     app.locations = data.locations || [];
+    app.managesSystemTunnel = data.managesSystemTunnel; app.supportsPorts = data.supportsPorts;
     app.protocols = data.protocols || [];
     app.statuses[app.provider] = data.status;
-    if (app.uiMode === 'simple') applySimplePreset();
+    const usable = app.locations.length > 0 && app.protocols.some(isProtocolTestable);
+    if (usable && app.uiMode === 'simple') applySimplePreset();
     renderAll();
-    showBanner('Refreshed VPN clients and server lists.', false);
+    showBanner(usable ? 'Refreshed VPN clients and server lists.' : 'No usable routes were confirmed. Your route choices are unchanged.', !usable);
   } catch (err) {
-    showBanner(err.message, true);
+    if (gen === app.catalogGeneration && app.provider === kind) showBanner(err.message, true);
   }
 }
 
 async function refreshProviderLocations() {
+  const kind = app.provider, gen = ++app.catalogGeneration;
   try {
     showBanner('Downloading latest server list…', false);
-    const res = await api('/api/locations/refresh?provider=' + encodeURIComponent(app.provider), { method: 'POST' });
+    const res = await api('/api/locations/refresh?provider=' + encodeURIComponent(kind), { method: 'POST' });
+    if (gen !== app.catalogGeneration || app.provider !== kind) return;
     app.locations = res.locations || app.locations;
     if (app.uiMode === 'simple') applySimplePreset();
     renderAll();
     showBanner(`Server list refreshed (${res.count} servers).`, false);
   } catch (err) {
-    showBanner(err.message, true);
+    if (gen === app.catalogGeneration && app.provider === kind) showBanner(err.message, true);
   }
 }
 
@@ -2771,9 +2815,9 @@ async function demoApi(path, opts) {
     { id: 'us-nyc.prod.surfshark.com', city: 'New York', node: 'us-nyc.prod.surfshark.com', country: 'United States', countryCode: 'US', continent: 'Americas', isPremium: false }
   ];
   const sampleProtos = [
-    { id: 'openvpntcp', title: 'OpenVPN TCP (1443/443)', note: 'Direct TCP handshake reachability on port 1443/443.', ports: [] },
-    { id: 'wireguard', title: 'WireGuard', note: 'Direct reachability and live ping/jitter without touching active VPN.', ports: [] },
-    { id: 'openvpnudp', title: 'OpenVPN UDP (1194)', note: 'DNS + native ICMP latency and packet loss.', ports: [] }
+    { id: 'openvpntcp', availability: 'DirectReachable', title: 'OpenVPN TCP (1443/443)', note: 'Direct TCP handshake reachability on port 1443/443.', ports: [] },
+    { id: 'wireguard', availability: 'RequiresTunnel', title: 'WireGuard', note: 'Requires a VPN tunnel; not available in a direct check.', ports: [] },
+    { id: 'openvpnudp', availability: 'DirectReachable', title: 'OpenVPN UDP (1194)', note: 'DNS + native ICMP latency and packet loss.', ports: [] }
   ];
   if (path === '/api/bootstrap') {
     return {

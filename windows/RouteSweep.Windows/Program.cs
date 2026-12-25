@@ -82,7 +82,13 @@ internal static class Program
         });
 
         Application.Run();
+        // Tray quit, browser quit, and updater restarts all unwind here. Do not
+        // dispose the server/process while asynchronous vendor teardown is pending.
         Engine.Stop();
+        Engine.WaitForIdleAsync().GetAwaiter().GetResult();
+        var last = Engine.GetSnapshot();
+        if (last.ErrorMessage?.StartsWith("Could not confirm ", StringComparison.Ordinal) == true)
+            MessageBox.Show(last.ErrorMessage, "Check your VPN connection", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private static void QuitCleanly(CancellationTokenSource wakeCts)
