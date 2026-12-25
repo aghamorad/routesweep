@@ -47,3 +47,4 @@ fi
 # Offline updater feed and disposable old/new bundle transaction regressions.
 bash "$ROOT/script/test_update_feed.sh"
 python3 "$ROOT/script/test_update_swap.py"
+python3 "$ROOT/script/test_export_literals.py"
