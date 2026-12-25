@@ -41,7 +41,7 @@ enum UpdateChecker {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.1"
     }
 
-    static func check() async -> UpdateInfo {
+    static func check(session: URLSession = .shared) async -> UpdateInfo {
         let current = currentVersion
         guard let apiURL = URL(string: "https://api.github.com/repos/aghamorad/routesweep/releases/latest") else {
             return UpdateInfo(updateAvailable: false, currentVersion: current, latestVersion: current,
@@ -54,19 +54,18 @@ enum UpdateChecker {
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
 
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
                   let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                if let fallbackInfo = await checkViaRedirect(current: current) {
+                if let fallbackInfo = await checkViaRedirect(current: current, session: session) {
                     return fallbackInfo
                 }
-                return UpdateInfo(updateAvailable: false, currentVersion: current, latestVersion: current,
-                                  releaseURL: releasesURL, summary: "You are running the latest version (v\(current)).",
-                                  assetName: nil, downloadURL: nil, checksumsURL: nil)
+                return unchecked(current)
             }
 
             let rawTag = (obj["tag_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let latest = rawTag.hasPrefix("v") || rawTag.hasPrefix("V") ? String(rawTag.dropFirst()) : rawTag
+            guard stableParts(rawTag) != nil else { return unchecked(current) }
             let html = (obj["html_url"] as? String).flatMap(URL.init(string:)) ?? releasesURL
             let name = (obj["name"] as? String) ?? "RouteSweep v\(latest) is ready."
 
@@ -80,8 +79,8 @@ enum UpdateChecker {
                     let url = (a["browser_download_url"] as? String).flatMap(URL.init(string:))
                     guard let url else { continue }
                     if fname == "SHA256SUMS.txt" { checksumsURL = url }
-                    else if fname.hasSuffix("-universal.zip") { universalAsset = (fname, url) }
-                    else if fname.hasSuffix("-arm64.zip") && !fname.contains("Windows") { armAsset = (fname, url) }
+                    else if fname == "RouteSweep-\(latest)-universal.zip" { universalAsset = (fname, url) }
+                    else if fname == "RouteSweep-\(latest)-arm64.zip" { armAsset = (fname, url) }
                 }
             }
 
@@ -91,7 +90,8 @@ enum UpdateChecker {
             let chosen = universalAsset
             #endif
 
-            if !latest.isEmpty && isNewer(latest, than: current) {
+            if isNewer(latest, than: current) {
+                guard chosen != nil, checksumsURL != nil else { return unchecked(current, reason: "A newer release exists, but the verified Mac download is not ready.") }
                 return UpdateInfo(updateAvailable: true, currentVersion: current, latestVersion: latest,
                                   releaseURL: html, summary: name,
                                   assetName: chosen?.0, downloadURL: chosen?.1, checksumsURL: checksumsURL)
@@ -100,7 +100,7 @@ enum UpdateChecker {
                               releaseURL: html, summary: "You are running the latest version (v\(current)).",
                               assetName: nil, downloadURL: nil, checksumsURL: nil)
         } catch {
-            if let fallbackInfo = await checkViaRedirect(current: current) {
+            if let fallbackInfo = await checkViaRedirect(current: current, session: session) {
                 return fallbackInfo
             }
             return UpdateInfo(updateAvailable: false, currentVersion: current, latestVersion: current,
@@ -111,17 +111,15 @@ enum UpdateChecker {
 
     /// Zero-API-quota fallback when `api.github.com` returns HTTP 403/429 (shared NAT/office/tunnel IPs).
     /// Follows `releases/latest` redirect to `/releases/tag/vX.Y.Z` and reads asset names from `SHA256SUMS.txt`.
-    private static func checkViaRedirect(current: String) async -> UpdateInfo? {
+    private static func checkViaRedirect(current: String, session: URLSession) async -> UpdateInfo? {
         var headReq = URLRequest(url: releasesURL, timeoutInterval: 10)
         headReq.httpMethod = "HEAD"
         headReq.setValue("RouteSweep/\(current)", forHTTPHeaderField: "User-Agent")
-        guard let (_, resp) = try? await URLSession.shared.data(for: headReq),
+        guard let (_, resp) = try? await session.data(for: headReq),
               let http = resp as? HTTPURLResponse,
               (200...399).contains(http.statusCode),
               let finalURL = http.url else { return nil }
-        let comps = finalURL.pathComponents
-        guard let idx = comps.firstIndex(of: "tag"), idx + 1 < comps.count else { return nil }
-        let rawTag = comps[idx + 1]
+        guard let rawTag = officialReleaseTag(finalURL) else { return nil }
         let latest = rawTag.hasPrefix("v") || rawTag.hasPrefix("V") ? String(rawTag.dropFirst()) : rawTag
         guard !latest.isEmpty else { return nil }
         guard isNewer(latest, than: current) else {
@@ -130,7 +128,7 @@ enum UpdateChecker {
                               assetName: nil, downloadURL: nil, checksumsURL: nil)
         }
         guard let sumsURL = URL(string: "https://github.com/aghamorad/routesweep/releases/download/\(rawTag)/SHA256SUMS.txt"),
-              let (sumsData, sumsResp) = try? await URLSession.shared.data(from: sumsURL),
+              let (sumsData, sumsResp) = try? await session.data(from: sumsURL),
               let sHttp = sumsResp as? HTTPURLResponse, (200..<300).contains(sHttp.statusCode),
               let sumsText = String(data: sumsData, encoding: .utf8) else { return nil }
         var universalAsset: (String, URL)?
@@ -140,23 +138,26 @@ enum UpdateChecker {
             guard parts.count >= 2 else { continue }
             let fname = String(parts.last!).trimmingCharacters(in: CharacterSet(charactersIn: "*"))
             guard let dl = URL(string: "https://github.com/aghamorad/routesweep/releases/download/\(rawTag)/\(fname)") else { continue }
-            if fname.hasSuffix("-universal.zip") { universalAsset = (fname, dl) }
-            else if fname.hasSuffix("-arm64.zip") && !fname.contains("Windows") { armAsset = (fname, dl) }
+            if fname == "RouteSweep-\(latest)-universal.zip" { universalAsset = (fname, dl) }
+            else if fname == "RouteSweep-\(latest)-arm64.zip" { armAsset = (fname, dl) }
         }
         #if arch(arm64)
         let chosen = armAsset ?? universalAsset
         #else
         let chosen = universalAsset
         #endif
-        guard let chosen else { return nil }
+        guard let chosen, parseExpectedSha256(sumsText, assetName: chosen.0) != nil else { return nil }
         return UpdateInfo(updateAvailable: true, currentVersion: current, latestVersion: latest,
                           releaseURL: finalURL, summary: "RouteSweep v\(latest) is ready.",
                           assetName: chosen.0, downloadURL: chosen.1, checksumsURL: sumsURL)
     }
 
     /// Downloads the verified macOS zip, checks SHA-256 against SHA256SUMS.txt, extracts via `ditto`,
-    /// strips quarantine, swaps the running `.app` via a detached helper with rollback, and relaunches.
+    /// checks the signature, swaps the running `.app` via a detached helper with rollback, and relaunches.
     static func downloadAndInstall(_ info: UpdateInfo) async throws {
+        guard info.updateAvailable, isNewer(info.latestVersion, than: currentVersion) else {
+            throw SelfUpdateError.invalidArchive
+        }
         guard let downloadURL = info.downloadURL, let assetName = info.assetName else {
             throw SelfUpdateError.noDownloadAsset
         }
@@ -177,20 +178,22 @@ enum UpdateChecker {
             .appendingPathComponent("RouteSweep-Update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
 
-        let zipURL = stageDir.appendingPathComponent(assetName)
+        var handedOff = false
+        defer { if !handedOff { try? FileManager.default.removeItem(at: stageDir) } }
+        let zipURL = stageDir.appendingPathComponent("payload.zip")
         let extractDir = stageDir.appendingPathComponent("extracted", isDirectory: true)
         try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
         var req = URLRequest(url: downloadURL, timeoutInterval: 180)
         req.setValue("RouteSweep/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         let (tmpFile, resp) = try await URLSession.shared.download(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        guard let http = resp as? HTTPURLResponse, let finalURL = http.url, Self.isAllowedUpdateURL(finalURL), (200..<300).contains(http.statusCode) else {
             throw SelfUpdateError.invalidArchive
         }
         try FileManager.default.moveItem(at: tmpFile, to: zipURL)
 
         guard let (sumData, sumResp) = try? await URLSession.shared.data(from: sumsURL),
-              let sumHTTP = sumResp as? HTTPURLResponse, (200..<300).contains(sumHTTP.statusCode),
+              let sumHTTP = sumResp as? HTTPURLResponse, let sumFinal = sumHTTP.url, Self.isAllowedUpdateURL(sumFinal), (200..<300).contains(sumHTTP.statusCode),
               let sumText = String(data: sumData, encoding: .utf8),
               let expected = parseExpectedSha256(sumText, assetName: assetName) else {
             try? FileManager.default.removeItem(at: stageDir)
@@ -206,47 +209,68 @@ enum UpdateChecker {
         guard unzip.exitCode == 0 else { throw SelfUpdateError.invalidArchive }
 
         let extractedApps = (try? FileManager.default.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: nil)) ?? []
-        guard let newApp = extractedApps.first(where: { $0.pathExtension == "app" }),
+        #if arch(arm64)
+        let hostArch = NSBundleExecutableArchitectureARM64
+        #else
+        let hostArch = NSBundleExecutableArchitectureX86_64
+        #endif
+        let apps = extractedApps.filter { $0.pathExtension == "app" }
+        guard apps.count == 1, let newApp = apps.first, let candidate = Bundle(url: newApp),
+              candidate.bundleIdentifier == Bundle.main.bundleIdentifier,
+              candidate.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == info.latestVersion,
+              candidate.executableArchitectures?.contains(NSNumber(value: hostArch)) == true,
               FileManager.default.isExecutableFile(atPath: newApp.appendingPathComponent("Contents/MacOS/RouteSweep").path) else {
             throw SelfUpdateError.invalidArchive
         }
 
-        _ = try? await ProcessRunner.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", newApp.path], timeout: 15)
+        let signature = try await ProcessRunner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path], timeout: 60)
+        guard signature.exitCode == 0 else { throw SelfUpdateError.invalidArchive }
 
         let pid = ProcessInfo.processInfo.processIdentifier
-        let backupApp = parentDir.appendingPathComponent(".RouteSweep-backup-\(UUID().uuidString).app")
+        let backupApp = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash/RouteSweep-replaced-\(UUID().uuidString).app")
         let scriptURL = stageDir.appendingPathComponent("apply-update.sh")
         let script = """
         #!/bin/sh
-        PID=\(pid)
-        TARGET=\(shellQuote(currentApp.path))
-        BACKUP=\(shellQuote(backupApp.path))
-        NEWAPP=\(shellQuote(newApp.path))
-        STAGE=\(shellQuote(stageDir.path))
+        set -u
+        PID="$1"; NEW="$2"; DEST="$3"; KEEP="$4"; STAGE="$5"
         i=0
-        while kill -0 "$PID" 2>/dev/null && [ $i -lt 30 ]; do
-          sleep 0.5
+        while kill -0 "$PID" 2>/dev/null; do
+          [ "$i" -lt 120 ] || exit 1
           i=$((i+1))
+          sleep 0.5
         done
-        mv "$TARGET" "$BACKUP" || exit 1
-        if mv "$NEWAPP" "$TARGET"; then
-          mv "$BACKUP" "$HOME/.Trash/RouteSweep-replaced-$(date +%s).app" 2>/dev/null || true
-          open "$TARGET"
-        else
-          mv "$BACKUP" "$TARGET"
+        [ -d "$DEST" ] && [ -d "$NEW" ] && [ ! -e "$KEEP" ] || exit 1
+        /bin/mkdir -p "$(/usr/bin/dirname "$KEEP")" || exit 1
+        # The replacement is prepared on the destination volume before touching the original.
+        W=$(/usr/bin/mktemp -d "$(/usr/bin/dirname "$DEST")/.app-update.XXXXXX") || exit 1
+        /usr/bin/ditto "$NEW" "$W/next.app" || { /bin/rm -rf "$W"; exit 1; }
+        /bin/mv "$DEST" "$W/prior.app" || { /bin/rm -rf "$W"; exit 1; }
+        if /bin/mv "$W/next.app" "$DEST"; then
+          if /usr/bin/open "$DEST"; then
+            # Keep the prior app, even if archiving it elsewhere is unavailable.
+            /bin/mv "$W/prior.app" "$KEEP" && /bin/rmdir "$W"
+            /bin/rm -rf "$STAGE"
+            exit 0
+          fi
+          /bin/mv "$DEST" "$W/rejected.app" || exit 1
         fi
-        rm -rf "$STAGE"
+        if /bin/mv "$W/prior.app" "$DEST"; then
+          /usr/bin/open "$DEST" || true
+          /bin/rm -rf "$W" "$STAGE"
+        fi
+        exit 1
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
         let launcher = Process()
         launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
-        launcher.arguments = [scriptURL.path]
+        launcher.arguments = [scriptURL.path, String(pid), newApp.path, currentApp.path, backupApp.path, stageDir.path]
         launcher.standardInput = FileHandle.nullDevice
         launcher.standardOutput = FileHandle.nullDevice
         launcher.standardError = FileHandle.nullDevice
         try launcher.run()
+        handedOff = true
 
         await MainActor.run {
             NSApp.terminate(nil)
@@ -269,41 +293,47 @@ enum UpdateChecker {
     }
 
     private static func parseExpectedSha256(_ text: String, assetName: String) -> String? {
-        for raw in text.split(separator: "\n") {
-            let parts = raw.trimmingCharacters(in: .whitespaces).split(whereSeparator: { $0.isWhitespace })
-            guard parts.count >= 2 else { continue }
-            let hash = String(parts[0])
-            let file = String(parts.last!).trimmingCharacters(in: CharacterSet(charactersIn: "*"))
-            if file.caseInsensitiveCompare(assetName) == .orderedSame && hash.count == 64 {
-                return hash
-            }
+        var found: String?
+        for line in text.split(whereSeparator: { $0.isNewline }) {
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            guard let last = parts.last else { continue }
+            let name = last.first == "*" ? String(last.dropFirst()) : String(last)
+            guard name == assetName else { continue }
+            let hash = String(parts[0]).lowercased()
+            guard parts.count == 2, hash.utf8.count == 64,
+                  hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  found == nil || found == hash else { return nil }
+            found = hash
         }
-        return nil
+        return found
     }
 
-    private static func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    // Only numeric production tags; a malformed/prerelease tag is not evidence of currency.
+    static func stableParts(_ version: String) -> [Int]? {
+        let text = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = text.first == "v" || text.first == "V" ? String(text.dropFirst()) : text
+        let fields = clean.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...3).contains(fields.count),
+              fields.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy({ (48...57).contains($0) }) && Int($0) != nil }) else { return nil }
+        return fields.compactMap { Int($0) } + Array(repeating: 0, count: 3 - fields.count)
     }
 
     static func isNewer(_ candidate: String, than current: String) -> Bool {
-        let a = parseSemver(candidate)
-        let b = parseSemver(current)
-        for i in 0..<3 {
-            if a[i] > b[i] { return true }
-            if a[i] < b[i] { return false }
-        }
-        return false
+        guard let a = stableParts(candidate), let b = stableParts(current) else { return false }
+        return b.lexicographicallyPrecedes(a)
     }
 
-    private static func parseSemver(_ raw: String) -> [Int] {
-        let stripped = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-            .split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
-        let parts = stripped.split(separator: ".").compactMap { Int($0) }
-        return [
-            parts.indices.contains(0) ? parts[0] : 0,
-            parts.indices.contains(1) ? parts[1] : 0,
-            parts.indices.contains(2) ? parts[2] : 0,
-        ]
+    private static func unchecked(_ current: String, reason: String = "Could not verify the latest release. Try checking again later.") -> UpdateInfo {
+        UpdateInfo(updateAvailable: false, currentVersion: current, latestVersion: current, releaseURL: releasesURL,
+                   summary: reason, assetName: nil, downloadURL: nil, checksumsURL: nil)
+    }
+
+    private static func officialReleaseTag(_ redirectURL: URL) -> String? {
+        let comps = redirectURL.pathComponents
+        guard redirectURL.scheme == "https", redirectURL.host?.lowercased() == "github.com",
+              comps.count == 6, comps[1].lowercased() == "aghamorad",
+              comps[2].lowercased() == "routesweep", comps[3] == "releases", comps[4] == "tag",
+              stableParts(comps[5]) != nil else { return nil }
+        return comps[5]
     }
 }
