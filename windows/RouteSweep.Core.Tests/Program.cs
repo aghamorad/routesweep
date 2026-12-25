@@ -266,6 +266,8 @@ internal static class Program
             Provider = ProviderKind.Surfshark,
             Results = [new SweepResult { Target = target, PingMs = 64.2, FetchSucceeded = true, ConnectSeconds = 0.25, FetchSeconds = 0.25 }]
         };
+        Assert(RunHistory.Escape("  =labels") == "'  =labels", "Spreadsheet-like names stay literal");
+        Assert(RunHistory.Escape("North\rWest") == "\"North\rWest\"", "CR cannot split a record");
         var csv = RunHistory.ToCsv(run);
         Assert(csv.Contains("\"Frankfurt, Main\""), "Comma field must be RFC 4180 quoted");
         Assert(csv.Contains("\"node\"\"1\""), "Embedded quotes must be doubled");

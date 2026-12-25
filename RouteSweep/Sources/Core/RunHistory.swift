@@ -74,11 +74,13 @@ enum RunHistory {
         return String(format: "%.\(places)f", value)
     }
 
+    /// Keep provider-controlled labels literal when this CSV is opened in a spreadsheet.
+    /// Quote for CSV separately: quoting alone does not turn a formula into text.
     private static func escape(_ field: String) -> String {
-        guard field.contains(",") || field.contains("\"") || field.contains("\n") else {
-            return field
-        }
-        return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        let first = field.trimmingCharacters(in: .whitespacesAndNewlines).first
+        let literal = first.map { "=+-@＝＋－＠".contains($0) } == true ? "'" + field : field
+        guard literal.rangeOfCharacter(from: CharacterSet(charactersIn: ",\"\r\n")) != nil else { return literal }
+        return "\"" + literal.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
     static func suggestedFileName(for run: SweepRun) -> String {

@@ -83,6 +83,10 @@ public static class RunHistory
 
     public static string Escape(string field)
     {
+        // Spreadsheet consumers still execute formulas inside quoted CSV cells.
+        var trimmed = field.TrimStart();
+        if (trimmed.Length > 0 && "=+-@＝＋－＠".Contains(trimmed[0]))
+            field = "'" + field;
         if (!field.Contains(',') && !field.Contains('"') && !field.Contains('\n') && !field.Contains('\r'))
             return field;
         return "\"" + field.Replace("\"", "\"\"") + "\"";
