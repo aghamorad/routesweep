@@ -260,6 +260,17 @@ enum RouteSweepAcceptanceRunner {
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("rs-acc-\(ProcessInfo.processInfo.processIdentifier)").path
         let shotsDirPath = argValue("--screenshots-dir", in: arguments)
 
+        // Acceptance is a disposable test harness, not a way to delete or
+        // overwrite arbitrary directories, preferences or previous reports.
+        let outputURL = URL(fileURLWithPath: outPath)
+        let fm = FileManager.default
+        guard (phase == "primary" || phase == "relaunch"),
+              (suiteName.hasPrefix("com.routesweep.acceptance.") || suiteName.hasPrefix("com.dot.adversarial.")),
+              !fm.fileExists(atPath: outputURL.path),
+              (try? outputURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+            fputs("Refusing non-isolated acceptance preferences, phase or existing report.\n", stderr)
+            return 2
+        }
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             fputs("Could not create isolated UserDefaults suite\n", stderr)
             return 2
@@ -295,7 +306,38 @@ enum RouteSweepAcceptanceRunner {
             "clusters=\(ssLocs.count)/\(expectedClusters), std=\(ssMeta.standardServers)/\(expectedStd), static=\(ssMeta.staticServers)/\(expectedStatic), cities=\(ssMeta.cityCount)/\(expectedCities)"
         )
 
-        let workURL = URL(fileURLWithPath: workDirPath, isDirectory: true)
+        let workURL = URL(fileURLWithPath: workDirPath, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+        let temporaryRoots = [
+            fm.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath().path,
+            URL(fileURLWithPath: "/private/tmp", isDirectory: true).path
+        ]
+        let marker = workURL.appendingPathComponent(".dot-acceptance-owner")
+        do {
+            guard temporaryRoots.contains(where: { workURL.path.hasPrefix($0 + "/") }) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            if phase == "primary" {
+                try fm.createDirectory(at: workURL, withIntermediateDirectories: true)
+                guard try fm.contentsOfDirectory(atPath: workURL.path).isEmpty else {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+                try Data(suiteName.utf8).write(to: marker, options: .withoutOverwriting)
+            } else {
+                guard try Data(contentsOf: marker) == Data(suiteName.utf8),
+                      let children = fm.enumerator(at: workURL, includingPropertiesForKeys: [.isSymbolicLinkKey]) else {
+                    throw CocoaError(.fileReadNoPermission)
+                }
+                for case let child as URL in children {
+                    guard try child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+                        throw CocoaError(.fileReadNoPermission)
+                    }
+                }
+            }
+        } catch {
+            record("isolated_work_dir", false, "Refusing a nonempty, non-temporary or unowned test directory; nothing was cleared.")
+            writeReport(outPath: outPath, phase: phase, fixturePath: fixturePath, suiteName: suiteName, checks: checks, screenshots: screenshots)
+            return 2
+        }
         let appsA = workURL.appendingPathComponent("AppsA", isDirectory: true)
         let appsB = workURL.appendingPathComponent("AppsB", isDirectory: true)
         let untrustedDir = workURL.appendingPathComponent("Untrusted", isDirectory: true)
@@ -338,8 +380,8 @@ enum RouteSweepAcceptanceRunner {
                 "selectedKeys=\(Array(state.selectedKeys).sorted())"
             )
 
-            writeReport(outPath: outPath, phase: phase, fixturePath: fixturePath, suiteName: suiteName, checks: checks, screenshots: screenshots)
-            return checks.allSatisfy(\.passed) ? 0 : 1
+            let wroteReport = writeReport(outPath: outPath, phase: phase, fixturePath: fixturePath, suiteName: suiteName, checks: checks, screenshots: screenshots)
+            return wroteReport && checks.allSatisfy(\.passed) ? 0 : 1
         }
 
         // Primary phase: mount real ContentView inside an actual NSWindow
@@ -505,7 +547,6 @@ enum RouteSweepAcceptanceRunner {
 
         // A4: Real Security.framework fail-closed checks + synthetic CLI relocation (sets up state for --phase relaunch)
         do {
-            try? FileManager.default.removeItem(at: workURL)
             try FileManager.default.createDirectory(at: appsA, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: appsB, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: untrustedDir, withIntermediateDirectories: true)
@@ -620,10 +661,11 @@ enum RouteSweepAcceptanceRunner {
         win.contentView = nil
         win.close()
         defaults.synchronize()
-        writeReport(outPath: outPath, phase: phase, fixturePath: fixturePath, suiteName: suiteName, checks: checks, screenshots: screenshots)
-        return checks.allSatisfy(\.passed) ? 0 : 1
+        let wroteReport = writeReport(outPath: outPath, phase: phase, fixturePath: fixturePath, suiteName: suiteName, checks: checks, screenshots: screenshots)
+        return wroteReport && checks.allSatisfy(\.passed) ? 0 : 1
     }
 
+    @discardableResult
     private static func writeReport(
         outPath: String,
         phase: String,
@@ -631,7 +673,7 @@ enum RouteSweepAcceptanceRunner {
         suiteName: String,
         checks: [CheckRecord],
         screenshots: [String]
-    ) {
+    ) -> Bool {
         let report = AcceptanceReport(
             app: "RouteSweep",
             phase: phase,
@@ -643,8 +685,13 @@ enum RouteSweepAcceptanceRunner {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(report) {
-            try? data.write(to: URL(fileURLWithPath: outPath))
+        do {
+            let data = try encoder.encode(report)
+            try data.write(to: URL(fileURLWithPath: outPath), options: .withoutOverwriting)
+            return true
+        } catch {
+            fputs("Could not write a new acceptance report.\n", stderr)
+            return false
         }
     }
 }
