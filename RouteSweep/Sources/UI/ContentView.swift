@@ -244,6 +244,7 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
+            .disabled(busy)
             .help("Take the 30-second interactive guide")
             .accessibilityLabel("Open interactive guide")
 
@@ -257,6 +258,7 @@ struct ContentView: View {
             .frame(width: isCompact ? 142 : 158)
             .disabled(busy)
             .tourTarget(.mode)
+            .accessibilityLabel("Sweep mode")
             .help("Simple picks the settings for you and explains the result. Advanced exposes every server, protocol, port, and option.")
 
             Button {
@@ -292,7 +294,7 @@ struct ContentView: View {
             Button {
                 state.engine.clearResults()
             } label: {
-                let canClear = !state.engine.results.isEmpty && !busy
+                let canClear = state.engine.accounting.scheduled > 0 && !busy
                 Image(systemName: "trash")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(canClear ? Theme.danger : Color.secondary.opacity(0.5))
@@ -300,7 +302,7 @@ struct ContentView: View {
                     .background(canClear ? Theme.danger.opacity(0.13) : Color.primary.opacity(0.06), in: Circle())
             }
             .buttonStyle(.plain)
-            .disabled(state.engine.results.isEmpty || busy)
+            .disabled(state.engine.accounting.scheduled == 0 || busy)
             .help("Clear results")
             .accessibilityLabel("Clear sweep results")
 

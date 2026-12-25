@@ -183,7 +183,11 @@ struct ResultsPanel: View {
 
     private var tableArea: some View {
         Group {
-            if engine.results.isEmpty {
+            if !engine.isRunning && !engine.isStopping && engine.accounting.scheduled > 0 && engine.accounting.tested == 0 {
+                UntestedRunNotice(reason: engine.stopReason, counts: engine.accounting)
+            } else if engine.results.isEmpty && (engine.isRunning || engine.isStopping) {
+                Spacer()
+            } else if engine.results.isEmpty {
                 quickStartEmptyStage
             } else {
                 let isDirect = engine.results.allSatisfy { $0.verificationMode == .directReachability }

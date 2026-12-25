@@ -392,12 +392,12 @@ struct SimpleResults: View {
 
     var body: some View {
         Group {
-            if engine.results.isEmpty {
-                if engine.isRunning || engine.isStopping {
-                    sweepInProgress
-                } else {
-                    beforeYouStart
-                }
+            if engine.isRunning || engine.isStopping {
+                sweepInProgress
+            } else if engine.accounting.scheduled > 0 && engine.accounting.tested == 0 {
+                UntestedRunNotice(reason: engine.stopReason, counts: engine.accounting)
+            } else if engine.results.isEmpty {
+                beforeYouStart
             } else if let winner {
                 withWinner(winner)
             } else {
@@ -565,7 +565,7 @@ struct SimpleResults: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text(isDirect ? "All endpoints checked" : "All routes tested")
+                        Text(isDirect ? "Endpoint results" : "Route results")
                             .font(.system(size: 12, weight: .semibold))
                         Spacer()
                         Text(accountingSummary(acct, isDirect: isDirect))
@@ -1013,5 +1013,24 @@ private struct ExplainRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// A stopped or skipped check is not a failed connection, nor is it a fresh empty screen.
+struct UntestedRunNotice: View {
+    let reason: SweepStopReason?
+    let counts: SweepAccounting
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(reason?.title ?? "No routes tested", systemImage: "info.circle")
+                .font(.headline)
+            Text("No routes were tested.")
+            Text("\(counts.scheduled) scheduled · \(counts.skipped) skipped · \(counts.canceled) canceled")
+                .foregroundStyle(.secondary)
+            if let reason, reason != .completed { Text(reason.detail).font(.callout) }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .combine)
     }
 }
