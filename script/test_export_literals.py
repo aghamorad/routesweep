@@ -7,12 +7,12 @@ import subprocess
 import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[1]
-files = ['RouteSweep/Sources/Models.swift', 'RouteSweep/Sources/Core/RunHistory.swift', 'RouteSweep/Sources/Core/AppPaths.swift']
+files = ['RouteSweep/Sources/Models.swift', 'RouteSweep/Sources/AppState.swift']
+files += [str(p.relative_to(root)) for d in ('Core', 'Providers') for p in (root / 'RouteSweep/Sources' / d).glob('*.swift')]
 with tempfile.TemporaryDirectory() as d:
     tmp = pathlib.Path(d)
     source = tmp / 'Fixture.swift'
     source.write_text(r'''import Foundation
-struct BaselineSample: Codable, Sendable {}
 @main struct Fixture {
     static func main() {
         let loc = VPNLocation(id: "fixture", city: "North, West", node: "desk\"A\rB", country: "  =labels", countryCode: "XX", continent: "", isPremium: false)
