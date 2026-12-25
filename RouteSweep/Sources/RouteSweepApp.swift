@@ -326,7 +326,7 @@ enum RouteSweepAcceptanceRunner {
         let workURL = URL(fileURLWithPath: workDirPath, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
         let temporaryRoots = [
             fm.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath().path,
-            URL(fileURLWithPath: "/private/tmp", isDirectory: true).path
+            URL(fileURLWithPath: "/private/tmp", isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
         ]
         let marker = workURL.appendingPathComponent(".dot-acceptance-owner")
         do {

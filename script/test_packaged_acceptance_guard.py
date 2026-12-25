@@ -32,6 +32,11 @@ with tempfile.TemporaryDirectory(prefix="dot-acceptance-guard-") as tmp:
         assert code == 0 and json.loads(report.read_text())["passed"]
         code, report = run("owned relaunch", root/"valid", "relaunch")
         assert code == 0 and json.loads(report.read_text())["passed"]
-        print("PASS: nine packaged acceptance isolation cases")
+        with tempfile.TemporaryDirectory(prefix="dot-acceptance-tmp-", dir="/tmp") as explicit_tmp:
+            code, report = run("explicit tmp primary", pathlib.Path(explicit_tmp))
+            assert code == 0 and json.loads(report.read_text())["passed"]
+            code, report = run("explicit tmp relaunch", pathlib.Path(explicit_tmp), "relaunch")
+            assert code == 0 and json.loads(report.read_text())["passed"]
+        print("PASS: eleven packaged acceptance isolation cases")
     finally:
         subprocess.run(["defaults", "delete", suite], capture_output=True)
