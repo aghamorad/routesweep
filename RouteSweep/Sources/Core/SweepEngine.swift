@@ -42,6 +42,14 @@ final class SweepEngine: ObservableObject {
     private var task: Task<Void, Never>?
     private var teardownTask: Task<Void, Never>?
     private var activeProvider: (any VPNProvider)?
+    // One tunnel owner per process; cancellation and normal quit can touch only this provider.
+    private(set) static weak var tunnelOwner: SweepEngine?
+    private var touchedTunnel = false
+    var disconnectTimeout: Double = 10
+    private func releaseTunnelOwnership() {
+        if Self.tunnelOwner === self { Self.tunnelOwner = nil }
+        touchedTunnel = false
+    }
     private var activeRunID: UUID?
     private var stopReasonPending: SweepStopReason?
     private var isMeasuringBaseline = false
@@ -68,6 +76,11 @@ final class SweepEngine: ObservableObject {
         let uniqueTargets = targets.filter { seen.insert($0.id).inserted }
         guard !uniqueTargets.isEmpty else { return false }
 
+        if provider.managesSystemTunnel {
+            guard Self.tunnelOwner == nil else { return false }
+            Self.tunnelOwner = self
+        }
+        touchedTunnel = false
         let runID = UUID()
         activeRunID = runID
         isMeasuringBaseline = false
@@ -115,7 +128,8 @@ final class SweepEngine: ObservableObject {
 
         stopReasonPending = reason
         isStopping = true
-        task?.cancel()
+        let previousWork = task
+        previousWork?.cancel()
         task = nil
         currentTarget = nil
 
@@ -126,7 +140,8 @@ final class SweepEngine: ObservableObject {
         }
         stopReason = reason
 
-        if !managedTunnel || provider == nil {
+        if !managedTunnel || !touchedTunnel || provider == nil {
+            releaseTunnelOwnership()
             isRunning = false
             isStopping = false
             phase = .idle
@@ -142,23 +157,24 @@ final class SweepEngine: ObservableObject {
         teardownTask?.cancel()
         teardownTask = Task { [weak self] in
             guard let self else { return }
-            if let provider {
-                await provider.disconnect()
-                _ = await self.waitForSettled(
-                    provider,
-                    target: .disconnected,
-                    timeout: 10,
-                    options: SweepOptions(),
-                    ignoreCancellation: true
-                )
-            }
+            // A vendor command can finish *after* Swift cancellation. Retire that
+            // operation before the last disconnect, otherwise it may reopen the tunnel.
+            await previousWork?.value
+            guard self.activeRunID == runID, let provider else { return }
+            let down = await self.disconnectAndVerify(provider, ignoreCancellation: true)
             guard self.activeRunID == runID else { return }
+            if !down {
+                let reason = self.disconnectFailure(provider)
+                self.stopReason = reason
+                self.errorMessage = reason.detail
+            }
+            self.releaseTunnelOwnership()
             self.activeProvider = nil
             self.activeRunID = nil
             self.isRunning = false
             self.isStopping = false
             self.phase = .idle
-            self.activity = reason.title
+            self.activity = self.stopReason?.title ?? reason.title
             self.teardownTask = nil
             self.onFinish?(false)
         }
@@ -172,6 +188,7 @@ final class SweepEngine: ObservableObject {
 
     private func finish(runID: UUID, completed: Bool, reason: SweepStopReason) {
         guard activeRunID == runID else { return }
+        releaseTunnelOwnership()
         stopReason = reason
         isRunning = false
         isStopping = false
@@ -259,6 +276,8 @@ final class SweepEngine: ObservableObject {
         probeHost: String,
         probeURL: String
     ) async {
+        // Stop may run on the main actor before this scheduled task starts.
+        guard !Task.isCancelled, activeRunID == runID else { return }
         activeProvider = provider
 
         // Direct endpoint providers (e.g. Surfshark) probe cluster hostnames
@@ -307,6 +326,7 @@ final class SweepEngine: ObservableObject {
 
         if initialState != .disconnected {
             activity = "Closing existing tunnel…"
+            touchedTunnel = true
             await provider.disconnect()
             let settledDown = await waitForSettled(
                 provider, target: .disconnected, timeout: 12, options: options
@@ -370,11 +390,9 @@ final class SweepEngine: ObservableObject {
         // Never leave the machine on a route the user did not pick.
         phase = .disconnecting
         activity = "Closing test tunnel…"
-        await provider.disconnect()
-        _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
-
+        let down = await disconnectAndVerify(provider)
         guard !Task.isCancelled, activeRunID == runID else { return }
-
+        if !down { terminalAbort = disconnectFailure(provider) }
         if let abort = terminalAbort {
             let remaining = accounting.pending
             if remaining > 0 {
@@ -386,6 +404,18 @@ final class SweepEngine: ObservableObject {
         }
 
         finish(runID: runID, completed: true, reason: .completed)
+    }
+
+    private func disconnectFailure(_ provider: any VPNProvider) -> SweepStopReason {
+        let detail = "Could not confirm that \(provider.displayName) disconnected. Open that client and check its connection before trying again."
+        return .disconnectFailed(detail)
+    }
+
+    private func disconnectAndVerify(_ provider: any VPNProvider, ignoreCancellation: Bool = false) async -> Bool {
+        guard ignoreCancellation || !Task.isCancelled else { return false }
+        await provider.disconnect()
+        return await waitForSettled(provider, target: .disconnected, timeout: disconnectTimeout,
+                                    options: SweepOptions(), ignoreCancellation: ignoreCancellation)
     }
 
     private enum SingleRouteOutcome {
@@ -425,6 +455,7 @@ final class SweepEngine: ObservableObject {
 
         let started = Date()
         do {
+            touchedTunnel = true
             try await provider.beginConnect(target)
         } catch is CancellationError {
             return .failed("Cancelled")
@@ -445,8 +476,7 @@ final class SweepEngine: ObservableObject {
             // Ensure a late-starting connect cannot bleed into the next target.
             if state != .disconnected {
                 phase = .disconnecting
-                await provider.disconnect()
-                _ = await waitForSettled(provider, target: .disconnected, timeout: 8, options: options)
+                guard await disconnectAndVerify(provider) else { return .terminal(disconnectFailure(provider)) }
             }
             return .failed("Did not connect within \(Int(options.connectTimeout))s (state: \(state.rawValue))")
         }
@@ -475,8 +505,7 @@ final class SweepEngine: ObservableObject {
             result.exitCountry = fetch?.exitCountry
             if !result.fetchSucceeded {
                 phase = .disconnecting
-                await provider.disconnect()
-                _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
+                guard await disconnectAndVerify(provider) else { return .terminal(disconnectFailure(provider)) }
                 return .failed(result.pingMs == nil
                     ? "Tunnel came up but carried no traffic"
                     : "Tunnel answered ping but TLS page fetch failed")
@@ -485,15 +514,13 @@ final class SweepEngine: ObservableObject {
             result.fetchSucceeded = result.pingMs != nil && (result.packetLoss ?? 1) < 1.0
             if !result.fetchSucceeded {
                 phase = .disconnecting
-                await provider.disconnect()
-                _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
+                guard await disconnectAndVerify(provider) else { return .terminal(disconnectFailure(provider)) }
                 return .failed("Tunnel came up but 100% of pings were lost")
             }
         }
 
         phase = .disconnecting
-        await provider.disconnect()
-        _ = await waitForSettled(provider, target: .disconnected, timeout: 12, options: options)
+        guard await disconnectAndVerify(provider) else { return .terminal(disconnectFailure(provider)) }
         return .succeeded
     }
 

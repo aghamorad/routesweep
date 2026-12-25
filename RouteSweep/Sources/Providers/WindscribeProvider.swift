@@ -222,42 +222,56 @@ struct WindscribeProvider: VPNProvider {
 
     func protocolOptions() async -> [ProtocolOption] {
         let available = Self.cliPath() != nil
+        let help = available ? try? await run(["ports", "--help"], timeout: 8) : nil
+        return await Self.discoverProtocols(available: available, help: help) { proto in
+            guard let cli = Self.cliPath(),
+                  let out = try? await ProcessRunner.run(cli, ["ports", proto], timeout: 10),
+                  !out.timedOut, !out.cancelled, out.exitCode == 0 else { return nil }
+            return out.stdout
+        }
+    }
+
+    /// The signed client is a transport; each protocol still needs its own evidence.
+    static func discoverProtocols(available: Bool, help: String?,
+                                  readPorts: (String) async -> String?) async -> [ProtocolOption] {
         var order = Self.protocolOrder
-        if available, let help = try? await run(["ports", "--help"], timeout: 8) {
+        if let help {
             for raw in help.split(separator: "\n") {
-                let line = raw.trimmingCharacters(in: .whitespaces)
-                if line.lowercased().hasPrefix("protocol ") {
-                    let rest = line.dropFirst("protocol".count)
-                    let tokens = rest
-                        .lowercased()
-                        .split(whereSeparator: { $0 == "," || $0.isWhitespace })
-                        .map(String.init)
-                        .filter { !$0.isEmpty && $0.allSatisfy({ $0.isLetter || $0.isNumber }) }
-                    for token in tokens where !order.contains(token) {
-                        order.append(token)
-                    }
+                let line = raw.trimmingCharacters(in: .whitespaces).lowercased()
+                guard line.hasPrefix("protocol ") else { continue }
+                let tail = String(line.dropFirst("protocol ".count)).trimmingCharacters(in: .whitespaces)
+                let tokens = tail.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                // A prose sentence in help output is not a list of protocol names.
+                guard !tokens.isEmpty, tokens.allSatisfy({ token in
+                    (1...40).contains(token.count) && token.utf8.allSatisfy { byte in
+                        (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
+                    } && token.first?.isLetter == true
+                }) else { continue }
+                for token in tokens where order.count < 32 && !order.contains(token) {
+                    order.append(token)
                 }
             }
         }
 
         var options: [ProtocolOption] = []
         for proto in order {
-            var ports = Self.fallbackPorts[proto] ?? []
-            if available,
-               let cli = Self.cliPath(),
-               let out = try? await ProcessRunner.run(cli, ["ports", proto], timeout: 10),
-               !out.timedOut, !out.cancelled, out.exitCode == 0 {
-                let live = CLIOutput.parsePortList(out.stdout)
-                if !live.isEmpty { ports = live }
-            }
+            guard !Task.isCancelled else { break }
+            let raw = available ? await readPorts(proto) : nil
+            let live = raw.map(CLIOutput.parsePortList) ?? []
+            let verified = !live.isEmpty
+            guard verified || Self.protocolOrder.contains(proto) else { continue }
+            // Reference ports describe known modes only; never use them as live success evidence.
+            let ports = verified ? live : (Self.fallbackPorts[proto] ?? [])
             options.append(ProtocolOption(
                 id: proto,
                 title: Self.prettyName(proto),
-                note: Self.protocolNotes[proto] ?? "Protocol reported by your installed Windscribe client.",
+                note: verified
+                    ? (Self.protocolNotes[proto] ?? "Reported by your installed Windscribe client.")
+                    : "Ports not confirmed by the installed client. This protocol will not be tested.",
                 ports: ports,
                 transport: Self.transport(for: proto),
-                availability: available ? .liveTunnel : .unavailable,
-                defaultPort: ports.first
+                availability: verified ? .liveTunnel : .unavailable,
+                defaultPort: verified ? ports.first : nil
             ))
         }
         return options
@@ -413,7 +427,7 @@ struct WindscribeProvider: VPNProvider {
             if metaByCountry[loc.country] == nil {
                 metaByCountry[loc.country] = (loc.countryCode, loc.continent)
             }
-            let key = "\(loc.city.lowercased())|\(loc.node.lowercased())"
+            let key = "\(loc.country.lowercased())|\(loc.city.lowercased())|\(loc.node.lowercased())"
             metaByNode[key] = loc
         }
 
@@ -446,11 +460,11 @@ struct WindscribeProvider: VPNProvider {
             let norm = normalizeCountry(parts[0])
             let city = parts[1]
             let node = parts.count >= 3 ? parts.dropFirst(2).joined(separator: " - ") : ""
-            let enriched = metaByNode["\(city.lowercased())|\(node.lowercased())"]
+            let enriched = metaByNode["\(norm.name.lowercased())|\(city.lowercased())|\(node.lowercased())"]
             let countryMeta = metaByCountry[norm.name]
             let code = !norm.code.isEmpty ? norm.code : (enriched?.countryCode ?? countryMeta?.code ?? "")
             let continent = enriched?.continent ?? countryMeta?.continent ?? ""
-            let isPremium = enriched?.isPremium ?? false
+            let isPremium = low.hasSuffix("(pro)") || (enriched?.isPremium ?? false)
             let serverType = norm.name == "Fake Antarctica" ? "virtual" : "standard"
             let id = "\(code.isEmpty ? norm.name : code)|\(city)|\(node)"
 

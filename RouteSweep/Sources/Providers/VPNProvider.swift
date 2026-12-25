@@ -650,7 +650,7 @@ extension VPNProvider {
     ) -> CatalogMetadata {
         let standard = locations.filter(\.isStandard).count
         let staticCount = locations.filter(\.isStatic).count
-        let cities = Set(locations.map { "\($0.countryCode)|\($0.city)" }).count
+        let cities = Set(locations.map(RouteSelectionPolicy.cityKey)).count
         let countries = Set(locations.map(\.country)).count
         let effectiveSource: CatalogSource = locations.isEmpty ? .unavailable : source
         let loadState: CatalogLoadState

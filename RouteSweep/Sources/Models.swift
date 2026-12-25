@@ -550,7 +550,7 @@ enum SweepStopReason: Equatable, Codable, Sendable {
         case .budgetReached: return "10-minute budget reached"
         case .authUnavailable: return "Sign-in required"
         case .daemonUnavailable: return "VPN client unavailable"
-        case .disconnectFailed: return "Could not close previous tunnel"
+        case .disconnectFailed: return "Could not confirm disconnection"
         case .networkUnavailable: return "Network unavailable"
         }
     }
@@ -680,6 +680,7 @@ struct RoutePlanSummary: Equatable, Sendable {
     let testableProtocolCount: Int
     let activePortCount: Int
     let skippedProtocolIDs: [String]
+    var ambiguousLocationCount: Int = 0
 }
 
 enum RoutePlanBuilder {
@@ -707,7 +708,7 @@ enum RoutePlanBuilder {
             var byCity: [String: VPNLocation] = [:]
             var order: [String] = []
             for loc in orderedLocations {
-                let key = "\(loc.countryCode)|\(loc.city)"
+                let key = RouteSelectionPolicy.cityKey(loc)
                 if byCity[key] == nil {
                     byCity[key] = loc
                     order.append(key)
@@ -723,6 +724,20 @@ enum RoutePlanBuilder {
             return RoutePlanSummary(targets: [], locationCount: 0, testableProtocolCount: 0, activePortCount: 0, skippedProtocolIDs: [])
         }
 
+        // The vendor CLI takes only the city or node string. A unique UI row ID
+        // does not distinguish identical CLI commands for different places.
+        let ambiguous: Set<String>
+        if provider == .windscribe {
+            var identities: [String: Set<String>] = [:]
+            for loc in orderedLocations {
+                let key = loc.identifier(for: provider, perDatacenter: perDatacenter).lowercased()
+                identities[key, default: []].insert(perDatacenter ? loc.id : RouteSelectionPolicy.cityKey(loc))
+            }
+            ambiguous = Set(identities.compactMap { $0.value.count > 1 ? $0.key : nil })
+        } else {
+            ambiguous = []
+        }
+        let usablePins = pins.filter { !$0.1.isEmpty && !ambiguous.contains($0.1.lowercased()) }
         var testableProtos: [ProtocolOption] = []
         var skippedProtos: [String] = []
         for proto in protocols where selectedProtocols.contains(proto.id) {
@@ -741,7 +756,7 @@ enum RoutePlanBuilder {
         var usedPorts = Set<Int>()
         var usedProtos = Set<String>()
 
-        for (location, identifier) in pins {
+        for (location, identifier) in usablePins {
             guard !identifier.isEmpty else { continue }
             for proto in testableProtos {
                 if proto.ports.isEmpty {
@@ -771,10 +786,11 @@ enum RoutePlanBuilder {
 
         return RoutePlanSummary(
             targets: out,
-            locationCount: pins.count,
+            locationCount: usablePins.count,
             testableProtocolCount: usedProtos.count,
             activePortCount: usedPorts.count,
-            skippedProtocolIDs: skippedProtos
+            skippedProtocolIDs: skippedProtos,
+            ambiguousLocationCount: pins.filter { ambiguous.contains($0.1.lowercased()) }.count
         )
     }
 }
@@ -888,7 +904,7 @@ enum LazySweepPlanner {
         let totalRoutes = selected.count * routesPerLocation
         return LazySweepPlan(
             datacenterIDs: Set(selected.map(\.id)),
-            cityKeys: Set(selected.map { "\($0.countryCode)|\($0.city)" }),
+            cityKeys: Set(selected.map(RouteSelectionPolicy.cityKey)),
             countryNames: Set(selected.map(\.country)),
             protocolIDs: protoIDs,
             ports: chosenPorts,

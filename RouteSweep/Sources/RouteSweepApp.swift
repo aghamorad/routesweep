@@ -46,6 +46,23 @@ struct RouteSweepApp: App {
 
 @MainActor
 final class RouteSweepAppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let owner = SweepEngine.tunnelOwner else { return .terminateNow }
+        owner.stop()
+        Task { @MainActor in
+            await owner.waitForIdle()
+            // If cleanup failed, keep the warning visible. A second explicit
+            // quit can leave the connection under the VPN client's control.
+            if case .disconnectFailed = owner.stopReason {
+                sender.reply(toApplicationShouldTerminate: false)
+            } else {
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard CommandLine.arguments.contains("--acceptance-fixture") else { return }
         for win in NSApp.windows { win.orderOut(nil) }
