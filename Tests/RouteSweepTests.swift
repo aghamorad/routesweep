@@ -638,7 +638,11 @@ struct RouteSweepTestRunner {
             let cSym = VPNClientLocator.validateOfficialCLIPath(symCLI.path, policy: .windscribe, trustedAppRoots: [rootA.path, rootB.path], trustVerifier: synthVerifier)
             try expect(cSym.state == .untrustedPathRejected, "Symlink escape must fail closed: \(cSym)")
 
-            // 9. Positive + negative checks against REAL installed official apps (read-only signature checks ONLY; never executes CLI)
+            // 9. Separate opt-in read-only live signature checks; never execute CLI.
+            guard ProcessInfo.processInfo.environment["ROUTES_QA_ALLOW_REAL_SIGNATURE"] == "1" else {
+                print("  [HELD] Installed vendor signature check (synthetic-only QA).")
+                return
+            }
             let fm = FileManager.default
             if fm.fileExists(atPath: "/Applications/Windscribe.app/Contents/MacOS/windscribe-cli") {
                 let realWS = VPNClientLocator.validateOfficialCLIPath(

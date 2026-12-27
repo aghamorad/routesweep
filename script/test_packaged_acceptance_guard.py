@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Exercise the unpacked QA executable with disposable work and preference suites only."""
-import json, pathlib, subprocess, sys, tempfile, uuid
+import json, os, pathlib, subprocess, sys, tempfile, uuid
 repo = pathlib.Path(__file__).resolve().parents[1]
 fixture = next(iter(repo.glob("*/Fixtures/parity_fixture_v1.json")))
 binary = pathlib.Path(sys.argv[1]).resolve(strict=True)
-with tempfile.TemporaryDirectory(prefix="dot-acceptance-guard-") as tmp:
+with tempfile.TemporaryDirectory(prefix="routesweep-qa-", dir="/private/tmp") as tmp:
     root = pathlib.Path(tmp)
+    env={**os.environ,"HOME":str(root),"CFFIXED_USER_HOME":str(root),"ROUTESWEEP_QA_ROOT":str(root)}
     suite = "com.dot.adversarial.guard." + uuid.uuid4().hex
     keep = root / "occupied"; keep.mkdir()
     marker = keep / "keep.txt"; marker.write_text("untouched")
@@ -16,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix="dot-acceptance-guard-") as tmp:
         report = report or root / (label + ".json")
         result = subprocess.run([str(binary), "--acceptance-fixture", str(source),
             "--defaults-suite", prefs, "--phase", phase, "--work-dir", str(work),
-            "--acceptance-out", str(report)], capture_output=True, timeout=30)
+            "--acceptance-out", str(report)], capture_output=True, timeout=30, env=env)
         print(label, "exit", result.returncode)
         return result.returncode, report
     try:

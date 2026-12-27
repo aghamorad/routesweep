@@ -42,7 +42,7 @@ fi
     "$ROOT/Tests/RouteSweepTests.swift" \
     -o "$BUILD_DIR/RouteSweepTests"
 
-"$BUILD_DIR/RouteSweepTests"
+python3 "$ROOT/script/run_offline_tests.py" "$BUILD_DIR/RouteSweepTests"
 
 # Offline updater feed and disposable old/new bundle transaction regressions.
 bash "$ROOT/script/test_update_feed.sh"
