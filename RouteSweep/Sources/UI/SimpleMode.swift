@@ -382,14 +382,6 @@ struct SimpleResults: View {
 
     private var engine: SweepEngine { state.engine }
 
-    private var ranked: [SweepResult] {
-        engine.results.sorted { $0.score < $1.score }
-    }
-
-    private var winner: SweepResult? {
-        engine.results.filter { $0.verdict != .failed }.min { $0.score < $1.score }
-    }
-
     var body: some View {
         Group {
             if engine.isRunning || engine.isStopping {
@@ -398,10 +390,14 @@ struct SimpleResults: View {
                 UntestedRunNotice(reason: engine.stopReason, counts: engine.accounting)
             } else if engine.results.isEmpty {
                 beforeYouStart
-            } else if let winner {
-                withWinner(winner)
             } else {
-                allFailed
+                // Sorting belongs to the data pass, never to an individual row.
+                let ranked = engine.results.sorted { $0.score < $1.score }
+                if let winner = ranked.first(where: { $0.verdict != .failed }) {
+                    withWinner(winner, ranked: ranked)
+                } else {
+                    allFailed(ranked: ranked)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -552,7 +548,7 @@ struct SimpleResults: View {
 
     // MARK: Winner
 
-    private func withWinner(_ winner: SweepResult) -> some View {
+    private func withWinner(_ winner: SweepResult, ranked: [SweepResult]) -> some View {
         let acct = engine.accounting
         let isDirect = winner.verificationMode == .directReachability
         return ScrollView {
@@ -573,12 +569,7 @@ struct SimpleResults: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    VStack(spacing: 0) {
-                        ForEach(Array(ranked.enumerated()), id: \.element.id) { index, result in
-                            resultRow(result, isWinner: result.id == winner.id)
-                            if index < ranked.count - 1 { Divider() }
-                        }
-                    }
+                    resultList(ranked, winnerID: winner.id)
                     .background(
                         RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
                             .fill(Color.primary.opacity(0.035))
@@ -600,6 +591,18 @@ struct SimpleResults: View {
             .padding(24)
             .frame(maxWidth: 680, alignment: .leading)
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func resultList(_ ranked: [SweepResult], winnerID: SweepResult.ID?) -> some View {
+        let lastID = ranked.last?.id
+        return LazyVStack(spacing: 0) {
+            ForEach(ranked) { result in
+                VStack(spacing: 0) {
+                    resultRow(result, isWinner: result.id == winnerID)
+                    if result.id != lastID { Divider() }
+                }
+            }
         }
     }
 
@@ -760,7 +763,7 @@ struct SimpleResults: View {
 
     // MARK: All failed
 
-    private var allFailed: some View {
+    private func allFailed(ranked: [SweepResult]) -> some View {
         let isDirect = engine.results.allSatisfy { $0.verificationMode == .directReachability }
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -796,12 +799,7 @@ struct SimpleResults: View {
                     title: "Check the client directly",
                     text: "Open \(state.providerKind.displayName) and verify it is signed in and able to connect manually.")
 
-                VStack(spacing: 0) {
-                    ForEach(Array(ranked.enumerated()), id: \.element.id) { index, result in
-                        resultRow(result, isWinner: false)
-                        if index < ranked.count - 1 { Divider() }
-                    }
-                }
+                resultList(ranked, winnerID: nil)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
                         .fill(Color.primary.opacity(0.035))
