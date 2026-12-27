@@ -1460,6 +1460,9 @@ const app = {
   advSort: 'best',
   advSelectedId: null,
   pollTimer: null,
+  pollGeneration: 0,
+  plannedCount: 0,
+  resultView: null,
   latestUpdateUrl: 'https://github.com/aghamorad/routesweep/releases/latest',
   tourIndex: -1
 };
@@ -1530,7 +1533,7 @@ async function boot() {
     applyUiMode(app.uiMode, false);
     renderAll();
 
-    if (app.snapshot.isRunning) startPolling();
+    if (app.snapshot.isRunning || app.snapshot.isStopping) startPolling();
 
     // Launch guided tour automatically on very first run (or if ?tour=1).
     if (params.get('tour') === '1' || (!IS_DEMO && !localStorage.getItem('rs.tourDone.v1'))) {
@@ -1949,7 +1952,7 @@ function renderProviderHeader() {
 
   document.querySelectorAll('.client-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.provider === app.provider);
-    btn.disabled = app.snapshot.isRunning;
+    btn.disabled = app.snapshot.isRunning || app.snapshot.isStopping;
   });
 
   const shield = document.getElementById('shieldStatus');
@@ -1975,7 +1978,11 @@ function renderProviderHeader() {
   document.getElementById('footerSummary').textContent = !app.managesSystemTunnel
     ? 'direct check · active VPN untouched'
     : (!st || !st.installed) ? 'not installed' : (st.loggedIn ? 'ready' : 'signed out');
-  document.getElementById('footerActivity').textContent = app.snapshot.isRunning && app.snapshot.activity
+  renderFooterActivity();
+}
+
+function renderFooterActivity() {
+  document.getElementById('footerActivity').textContent = (app.snapshot.isRunning || app.snapshot.isStopping) && app.snapshot.activity
     ? '· ' + app.snapshot.activity
     : '';
 }
@@ -2072,27 +2079,11 @@ function renderAdvancedProtocols() {
 function renderRunControls() {
   const count = computeTargetCount();
   const est = formatEstimate(estimateSeconds(count));
-  const running = app.snapshot.isRunning;
   const st = app.statuses[app.provider];
-  const drivable = st ? st.isDrivable : false;
 
   document.getElementById('routeEstimate').textContent = count > 0
     ? `${count === 1 ? '1 route' : count + ' routes'}${est ? ' · ' + est : ''}`
     : '0 routes';
-
-  const btn = document.getElementById('runActionBtn');
-  const label = document.getElementById('runActionLabel');
-  if (app.snapshot.isStopping) {
-    btn.className = 'primary-btn'; btn.disabled = true; label.textContent = 'Stopping…';
-  } else if (running) {
-    btn.className = 'primary-btn danger';
-    btn.disabled = false;
-    label.textContent = 'Stop sweep';
-  } else {
-    btn.className = 'primary-btn';
-    btn.disabled = count === 0 || !drivable;
-    label.textContent = app.uiMode === 'simple' ? 'Find my best route' : 'Run sweep';
-  }
 
   let hint = '';
   const display = { surfshark: 'Surfshark', windscribe: 'Windscribe', expressvpn: 'ExpressVPN' }[app.provider];
@@ -2112,16 +2103,39 @@ function renderRunControls() {
   }
   document.getElementById('idleHintText').textContent = hint;
 
+  app.plannedCount = count;
+  renderExecutionControls();
+}
+
+function renderExecutionControls() {
+  const count = app.plannedCount;
+  const running = app.snapshot.isRunning;
+  const busy = running || app.snapshot.isStopping;
+  const drivable = app.statuses[app.provider]?.isDrivable;
+  const btn = document.getElementById('runActionBtn');
+  const label = document.getElementById('runActionLabel');
+  if (app.snapshot.isStopping) {
+    btn.className = 'primary-btn'; btn.disabled = true; label.textContent = 'Stopping…';
+  } else if (running) {
+    btn.className = 'primary-btn danger';
+    btn.disabled = false;
+    label.textContent = 'Stop sweep';
+  } else {
+    btn.className = 'primary-btn';
+    btn.disabled = count === 0 || !drivable;
+    label.textContent = app.uiMode === 'simple' ? 'Find my best route' : 'Run sweep';
+  }
+
   const chip = document.getElementById('runningChip');
   chip.style.display = running ? 'inline-flex' : 'none';
   document.getElementById('runningChipText').textContent = `${app.snapshot.completedCount}/${app.snapshot.totalCount}`;
 
   const hasResults = (app.snapshot.results || []).length > 0;
   document.getElementById('btnExport').disabled = !hasResults;
-  document.getElementById('btnClear').disabled = !hasResults || running;
-  document.getElementById('btnRefresh').disabled = running;
+  document.getElementById('btnClear').disabled = !hasResults || busy;
+  document.getElementById('btnRefresh').disabled = busy;
   const baseBtn = document.getElementById('btnBaseline');
-  if (baseBtn) baseBtn.disabled = running;
+  if (baseBtn) baseBtn.disabled = busy;
 }
 
 function renderResultsStage() {
@@ -2129,8 +2143,12 @@ function renderResultsStage() {
   const results = app.snapshot.results || [];
   const running = app.snapshot.isRunning;
 
+  app.resultView = null;
   if (app.uiMode === 'advanced') {
-    stage.innerHTML = renderAdvancedResultsHtml(results, running);
+    const order = sortResults(results, app.advSort);
+    const summary = summarizeResults(results);
+    stage.innerHTML = renderAdvancedResultsHtml(results, running, order, summary);
+    if (results.length) app.resultView = { mode: 'advanced', sort: app.advSort, order, summary };
     return;
   }
 
@@ -2204,10 +2222,27 @@ function renderResultsStage() {
   const ranked = [...results].sort((a, b) => a.score - b.score);
   const winner = ranked.find(r => r.verdict !== 'Failed');
 
-  let html = `<div class="stage-narrow">`;
+  app.resultView = { mode: 'simple', sort: 'best', order: ranked, winner };
+  let html = `<div class="stage-narrow">${simpleProgressHtml(running)}${simpleWinnerHtml(winner)}`;
+  html += `<div>
+    <div style="font-size:0.92rem;font-weight:700;margin-bottom:4px">Everything RouteSweep tested</div>
+    <div style="font-size:0.79rem;color:var(--ink-muted);margin-bottom:10px">Best first. Anything marked Failed did not carry usable traffic.</div>
+    <div class="ranked-list">
+      ${ranked.map(r => simpleRowHtml(r, winner)).join('')}
+    </div>
+  </div>
+  <div>
+    <button class="pill-btn" onclick="setUiMode('advanced')">Show me the full numbers table</button>
+  </div></div>`;
+
+  stage.innerHTML = html;
+}
+
+function simpleProgressHtml(running) {
+  let html = '';
   if (running) {
     const pct = app.snapshot.totalCount > 0 ? Math.round((app.snapshot.completedCount / app.snapshot.totalCount) * 100) : 10;
-    html += `<div style="display:flex;align-items:center;gap:12px;padding:12px 15px;border-radius:16px;background:var(--surface);border:1px solid var(--hairline)">
+    html += `<div id="simpleRunProgress" style="display:flex;align-items:center;gap:12px;padding:12px 15px;border-radius:16px;background:var(--surface);border:1px solid var(--hairline)">
       <div class="spinner" style="width:20px;height:20px;border-width:2.5px"></div>
       <div style="flex:1;min-width:0">
         <div style="font-size:0.86rem;font-weight:700">${esc(app.snapshot.plainPhase)} · ${app.snapshot.completedCount}/${app.snapshot.totalCount}</div>
@@ -2217,6 +2252,11 @@ function renderResultsStage() {
     </div>`;
   }
 
+  return html;
+}
+
+function simpleWinnerHtml(winner) {
+  let html = '';
   if (winner) {
     const t = winner.target;
     const cc = (t.location.countryCode || '--').toUpperCase();
@@ -2253,14 +2293,13 @@ function renderResultsStage() {
     </section>`;
   }
 
-  html += `<div>
-    <div style="font-size:0.92rem;font-weight:700;margin-bottom:4px">Everything RouteSweep tested</div>
-    <div style="font-size:0.79rem;color:var(--ink-muted);margin-bottom:10px">Best first. Anything marked Failed did not carry usable traffic.</div>
-    <div class="ranked-list">
-      ${ranked.map(r => {
-        const isWin = winner && r.id === winner.id;
-        const cc = (r.target.location.countryCode || '').toUpperCase();
-        return `<div class="ranked-item">
+  return html;
+}
+
+function simpleRowHtml(r, winner) {
+  const isWin = winner && r.id === winner.id;
+  const cc = (r.target.location.countryCode || '').toUpperCase();
+  return `<div class="ranked-item">
           <span class="dot" style="background:${verdictColor(r.verdict)}"></span>
           ${cc ? `<span class="cc-badge">${esc(cc)}</span>` : ''}
           <div class="ranked-info">
@@ -2271,30 +2310,35 @@ function renderResultsStage() {
           <span class="mono" style="font-size:0.76rem;color:var(--ink-muted)">${esc(r.target.routeLabel.toUpperCase())}</span>
           ${verdictBadge(r.verdict)}
         </div>`;
-      }).join('')}
-    </div>
-  </div>
-  <div>
-    <button class="pill-btn" onclick="setUiMode('advanced')">Show me the full numbers table</button>
-  </div></div>`;
-
-  stage.innerHTML = html;
 }
 
-function renderAdvancedResultsHtml(results, running) {
-  const reachable = results.filter(r => r.verdict !== 'Failed');
-  const best = [...reachable].sort((a, b) => a.score - b.score)[0];
-  const bestPing = results.map(r => r.pingMs).filter(v => v != null).sort((a, b) => a - b)[0];
+function summarizeResults(results, current = {reachable: 0, best: null, bestPing: null}) {
+  let {reachable, best, bestPing} = current;
+  for (const r of results) {
+    if (r.verdict !== 'Failed') {
+      reachable++;
+      if (!best || r.score < best.score) best = r;
+    }
+    if (r.pingMs != null && (bestPing == null || r.pingMs < bestPing)) bestPing = r.pingMs;
+  }
+  return {reachable, best, bestPing};
+}
+
+function advancedSummaryHtml({reachable, best, bestPing}) {
   const basePing = app.snapshot.baseline && app.snapshot.baseline.pingMs != null
     ? `no-tunnel ${Math.round(app.snapshot.baseline.pingMs)} ms` : '';
 
-  let html = `<div class="adv-summary">
+  return `<div class="adv-summary">
     <div class="stat-cell"><div class="stat-label">Tested</div><div class="stat-val">${app.snapshot.completedCount}/${app.snapshot.totalCount}</div></div>
-    <div class="stat-cell"><div class="stat-label">Reachable</div><div class="stat-val" style="color:${reachable.length ? 'var(--v-excellent)' : 'var(--ink-muted)'}">${reachable.length}</div></div>
+    <div class="stat-cell"><div class="stat-label">Reachable</div><div class="stat-val" style="color:${reachable ? 'var(--v-excellent)' : 'var(--ink-muted)'}">${reachable}</div></div>
     <div class="stat-cell"><div class="stat-label">Best route</div><div class="stat-val" style="font-size:0.98rem">${best ? esc(best.target.location.city) + ' · ' + esc(best.target.routeLabel.toUpperCase()) : '—'}</div></div>
     <div class="stat-cell"><div class="stat-label">Best ping</div><div class="stat-val">${bestPing != null ? Math.round(bestPing) + ' ms' : '—'}</div>${basePing ? `<div style="font-size:0.72rem;color:var(--ink-muted)">${esc(basePing)}</div>` : ''}</div>
   </div>`;
 
+}
+
+function renderAdvancedResultsHtml(results, running, sorted = sortResults(results, app.advSort), summary = summarizeResults(results)) {
+  let html = advancedSummaryHtml(summary);
   if (!results.length) {
     html += `<div class="progress-stage" style="height:auto;padding:56px 20px">
       ${running ? '<div class="spinner"></div>' : ''}
@@ -2306,9 +2350,8 @@ function renderAdvancedResultsHtml(results, running) {
     return html;
   }
 
-  const sorted = sortResults(results, app.advSort);
   html += `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:10px">
-    <div style="font-size:0.84rem;font-weight:650">${results.length === 1 ? '1 route' : results.length + ' routes'}</div>
+    <div id="advResultCount" style="font-size:0.84rem;font-weight:650">${results.length === 1 ? '1 route' : results.length + ' routes'}</div>
     <div style="display:flex;align-items:center;gap:8px">
       <label style="font-size:0.80rem;color:var(--ink-muted)">Sort</label>
       <select class="text-input" style="width:auto;min-height:32px;padding:4px 10px" onchange="app.advSort=this.value;renderResultsStage()">
@@ -2327,7 +2370,15 @@ function renderAdvancedResultsHtml(results, running) {
         <th>Location</th><th>Country</th><th>Route</th><th>Connect</th><th>Ping</th><th>Jitter</th><th>Loss</th><th>Fetch</th><th>Verdict</th><th>Note</th>
       </tr></thead>
       <tbody>
-        ${sorted.map(r => `<tr class="${app.advSelectedId === r.id ? 'selected' : ''}" onclick="app.advSelectedId=${jsStr(r.id)};renderResultsStage()">
+        ${sorted.map(advancedRowHtml).join('')}
+      </tbody>
+    </table>
+  </div>`;
+  return html;
+}
+
+function advancedRowHtml(r) {
+  return `<tr class="${app.advSelectedId === r.id ? 'selected' : ''}" onclick="selectResultRow(this,${jsStr(r.id)})">
           <td><strong>${esc(r.target.location.city || r.target.location.country)}</strong>${r.target.location.node ? `<div style="font-size:0.72rem;color:var(--ink-muted)">${esc(r.target.location.node)}</div>` : ''}</td>
           <td>${esc(r.target.location.country)}</td>
           <td class="mono">${esc(r.target.routeLabel)}</td>
@@ -2338,22 +2389,74 @@ function renderAdvancedResultsHtml(results, running) {
           <td class="tabular">${fmtSec(r.fetchSeconds)}</td>
           <td>${verdictBadge(r.verdict)}</td>
           <td style="color:var(--ink-muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.failureReason || '')}">${esc(r.failureReason || '')}</td>
-        </tr>`).join('')}
-      </tbody>
-    </table>
-  </div>`;
-  return html;
+        </tr>`;
+}
+
+function selectResultRow(row, id) {
+  row.parentElement.querySelector('.selected')?.classList.remove('selected');
+  row.classList.add('selected');
+  app.advSelectedId = id;
+}
+
+function resultComparator(mode) {
+  const big = 1e12;
+  if (mode === 'ping') return (a, b) => (a.pingMs ?? big) - (b.pingMs ?? big);
+  if (mode === 'connect') return (a, b) => (a.connectSeconds ?? big) - (b.connectSeconds ?? big);
+  if (mode === 'loss') return (a, b) => (a.packetLoss ?? big) - (b.packetLoss ?? big);
+  if (mode === 'fetch') return (a, b) => (a.fetchSeconds ?? big) - (b.fetchSeconds ?? big);
+  if (mode === 'location') return (a, b) => a.target.location.country.localeCompare(b.target.location.country) || a.target.location.city.localeCompare(b.target.location.city);
+  return (a, b) => a.score - b.score;
 }
 
 function sortResults(list, mode) {
-  const arr = [...list];
-  const big = 1e12;
-  if (mode === 'ping') return arr.sort((a, b) => (a.pingMs ?? big) - (b.pingMs ?? big));
-  if (mode === 'connect') return arr.sort((a, b) => (a.connectSeconds ?? big) - (b.connectSeconds ?? big));
-  if (mode === 'loss') return arr.sort((a, b) => (a.packetLoss ?? big) - (b.packetLoss ?? big));
-  if (mode === 'fetch') return arr.sort((a, b) => (a.fetchSeconds ?? big) - (b.fetchSeconds ?? big));
-  if (mode === 'location') return arr.sort((a, b) => a.target.location.country.localeCompare(b.target.location.country) || a.target.location.city.localeCompare(b.target.location.city));
-  return arr.sort((a, b) => a.score - b.score);
+  return [...list].sort(resultComparator(mode));
+}
+
+// The server guarantees an unchanged prefix only for a matching cursor. Insert
+// each contiguous group of new rows once; old nodes keep their focus and identity.
+function patchResultView(previousCount, suffix) {
+  const view = app.resultView;
+  if (!view || view.mode !== app.uiMode || view.order.length !== previousCount) return false;
+  const advanced = view.mode === 'advanced';
+  const stage = document.getElementById('tour-results');
+  const container = stage.querySelector(advanced ? '.data-table tbody' : '.ranked-list');
+  if (!container || container.childElementCount !== previousCount) return false;
+  const compare = resultComparator(view.sort), sortedNew = [...suffix].sort(compare);
+  if (advanced) {
+    view.summary = summarizeResults(suffix, view.summary);
+    stage.querySelector('.adv-summary').outerHTML = advancedSummaryHtml(view.summary);
+    const n = previousCount + suffix.length;
+    stage.querySelector('#advResultCount').textContent = n === 1 ? '1 route' : n + ' routes';
+  } else {
+    const winner = sortedNew.find(r => r.verdict !== 'Failed');
+    if (winner && (!view.winner || winner.score < view.winner.score)) {
+      if (view.winner) container.children[view.order.indexOf(view.winner)].outerHTML = simpleRowHtml(view.winner, null);
+      view.winner = winner;
+      stage.querySelector('.winner-panel').outerHTML = simpleWinnerHtml(winner);
+    }
+    const progress = stage.querySelector('#simpleRunProgress'), html = simpleProgressHtml(app.snapshot.isRunning);
+    if (progress) {
+      if (html) progress.outerHTML = html; else progress.remove();
+    } else if (html) stage.querySelector('.winner-panel').insertAdjacentHTML('beforebegin', html);
+  }
+  if (!sortedNew.length) return true;
+  // Stable merge: equal keys in the existing prefix precede newly received keys.
+  const groups = [], merged = [];
+  let i = 0, j = 0;
+  while (j < sortedNew.length) {
+    while (i < view.order.length && compare(view.order[i], sortedNew[j]) <= 0) merged.push(view.order[i++]);
+    const html = advanced ? advancedRowHtml(sortedNew[j]) : simpleRowHtml(sortedNew[j], view.winner);
+    if (groups.length && groups.at(-1).index === i) groups.at(-1).html.push(html);
+    else groups.push({index: i, html: [html]});
+    merged.push(sortedNew[j++]);
+  }
+  while (i < view.order.length) merged.push(view.order[i++]);
+  for (let k = groups.length - 1; k >= 0; k--) {
+    const group = groups[k], anchor = container.children[group.index];
+    (anchor || container).insertAdjacentHTML(anchor ? 'beforebegin' : 'beforeend', group.html.join(''));
+  }
+  view.order = merged;
+  return true;
 }
 
 // --- Sweep Execution ---
@@ -2415,6 +2518,7 @@ async function stopSweep() {
     app.snapshot = res.snapshot;
     stopPolling();
     renderAll();
+    if (app.snapshot.isRunning || app.snapshot.isStopping) startPolling();
   } catch (err) {
     showBanner(err.message, true);
   }
@@ -2437,25 +2541,47 @@ async function measureBaseline() {
 
 function startPolling() {
   stopPolling();
-  app.pollTimer = setInterval(async () => {
+  const generation = app.pollGeneration;
+  async function poll() {
     try {
-      const snap = await api('/api/sweep/status');
+      const prev = app.snapshot;
+      const count = (prev.results || []).length;
+      const cursor = Number.isSafeInteger(prev.resultsEpoch) ? `?epoch=${prev.resultsEpoch}&count=${count}` : '';
+      const snap = await api('/api/sweep/status' + cursor);
+      if (app.pollGeneration !== generation) return; // stopped/restarted during request
+      const suffix = snap.results || [];
+      const prefixValid = prev.resultsEpoch != null && snap.resultsEpoch === prev.resultsEpoch && snap.resultsOffset === count;
+      const rowsChanged = !prefixValid || suffix.length > 0;
+      if (prefixValid) {
+        for (const row of suffix) prev.results.push(row);
+        snap.results = prev.results;
+      }
       app.snapshot = snap;
       if (snap.errorMessage) showBanner(snap.errorMessage, true);
       else if (snap.logBanner) showBanner(snap.logBanner, false);
-      renderAll();
-      if (!snap.isRunning) stopPolling();
+      if (!!(prev.isRunning || prev.isStopping) !== !!(snap.isRunning || snap.isStopping)) renderProviderHeader();
+      else renderFooterActivity();
+      renderExecutionControls();
+      const showsProgress = snap.results.length === 0 || (app.uiMode === 'simple' && snap.isRunning);
+      if (rowsChanged || prev.isRunning !== snap.isRunning || prev.completedCount !== snap.completedCount ||
+          prev.totalCount !== snap.totalCount || prev.baseline?.pingMs !== snap.baseline?.pingMs ||
+          (showsProgress && (prev.plainPhase !== snap.plainPhase || prev.activity !== snap.activity ||
+            prev.currentTarget?.displayLabel !== snap.currentTarget?.displayLabel))) {
+        if (!prefixValid || !patchResultView(count, suffix)) renderResultsStage();
+      }
+      if (snap.isRunning || snap.isStopping) app.pollTimer = setTimeout(poll, 450);
+      else stopPolling();
     } catch {
-      stopPolling();
+      if (app.pollGeneration === generation) stopPolling();
     }
-  }, 450);
+  }
+  if (app.snapshot.isRunning || app.snapshot.isStopping) app.pollTimer = setTimeout(poll, 450);
 }
 
 function stopPolling() {
-  if (app.pollTimer) {
-    clearInterval(app.pollTimer);
-    app.pollTimer = null;
-  }
+  app.pollGeneration++;
+  clearTimeout(app.pollTimer);
+  app.pollTimer = null;
 }
 
 async function refreshAll() {

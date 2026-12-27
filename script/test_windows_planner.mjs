@@ -46,3 +46,52 @@ test('failed capability refresh preserves saved route choices', async () => {
     assert.equal([...app.selectedProtocols].join(','), 'second'); assert.equal([...app.selectedPorts].join(','),'8443');
   })()`);
 });
+test('active status is single flight, does not repaint unchanged rows, and ends after teardown', async () => {
+  await fixture()(`(async () => {
+    let timer = null, reply, scheduled = 0, stages = 0, controls = 0, urls = [];
+    globalThis.setTimeout = cb => { assert.equal(timer, null); timer = cb; return ++scheduled; };
+    globalThis.clearTimeout = () => { timer = null; };
+    const tick = () => { const cb = timer; assert.ok(cb); timer = null; return cb(); };
+    api = path => { urls.push(path); return new Promise(resolve => reply = resolve); };
+    renderAll = renderSimplePanel = renderAdvancedServers = renderAdvancedProtocols = () => assert.fail('unchanged setup repainted');
+    renderResultsStage = () => { stages++; }; renderExecutionControls = () => { controls++; };
+    renderProviderHeader = renderFooterActivity = () => {};
+    app.uiMode = 'advanced';
+    const initial = {isRunning:true,isStopping:false,resultsEpoch:7,resultsOffset:0,results:[{id:'a'}],completedCount:1,totalCount:3};
+    app.snapshot = initial;
+    startPolling();
+    const active = tick();
+    assert.equal(timer,null); assert.ok(urls.at(-1).endsWith('epoch=7&count=1'));
+    reply({...initial,results:[],resultsOffset:1,activity:'phase changed'}); await active;
+    assert.equal(stages,0); assert.equal(controls,1); assert.ok(timer);
+    const add = tick();
+    reply({...initial,results:[{id:'b'}],resultsOffset:1,completedCount:2}); await add;
+    assert.equal(app.snapshot.results.map(r=>r.id).join(','),'a,b'); assert.equal(stages,1);
+    const replace = tick();
+    reply({...initial,isRunning:false,isStopping:true,resultsEpoch:8,resultsOffset:0,results:[{id:'replacement'}]}); await replace;
+    assert.equal(app.snapshot.results.map(r=>r.id).join(','),'replacement'); assert.ok(timer);
+    const final = tick();
+    reply({...app.snapshot,isStopping:false,resultsOffset:1,results:[]}); await final;
+    assert.equal(timer,null); assert.equal(app.snapshot.results[0].id,'replacement');
+    startPolling(); assert.equal(timer,null); // no idle wake
+    app.snapshot={...initial,isRunning:true};
+    startPolling(); const stale=tick(); stopPolling();
+    reply({...initial,results:[{id:'stale'}]}); await stale;
+    assert.notEqual(app.snapshot.results[0].id,'stale'); assert.equal(timer,null);
+  })()`);
+});
+test('advanced summary preserves tied winners and ping across failed rows; selection is not a repaint', () => {
+  fixture()(`
+    app.uiMode='advanced';
+    app.snapshot={completedCount:3,totalCount:3};
+    const row=(id,score,verdict,pingMs)=>({id,target:{location:{city:id,country:'Test',countryCode:'XX'},routeLabel:'sample'},score,verdict,pingMs});
+    const rows=[row('A',1,'Good',21),row('B',1,'Good',null),row('C',5,'Failed',10)];
+    const markup=renderAdvancedResultsHtml(rows,false);
+    assert.ok(markup.includes('A · SAMPLE')); assert.ok(!markup.includes('B · SAMPLE'));
+    assert.ok(markup.includes('10 ms')); assert.equal((markup.match(/<tr class=/g)||[]).length,3);
+    const selected = new Set(['old']);
+    const clicked = { parentElement:{querySelector:()=>({classList:{remove:()=>selected.delete('old')}})}, classList:{add:()=>selected.add('new')} };
+    renderResultsStage = () => assert.fail('selection regenerated table');
+    selectResultRow(clicked,'new'); assert.equal([...selected].join(','),'new'); assert.equal(app.advSelectedId,'new');
+  `);
+});

@@ -386,7 +386,9 @@ public sealed record SweepSnapshot(
     string? LogBanner,
     ProviderKind ActiveProvider,
     SweepAccounting Accounting,
-    IReadOnlyList<SweepResult> Results);
+    IReadOnlyList<SweepResult> Results,
+    long ResultsEpoch,
+    int ResultsOffset);
 
 public sealed record UpdateCheckResult(
     bool UpdateAvailable,

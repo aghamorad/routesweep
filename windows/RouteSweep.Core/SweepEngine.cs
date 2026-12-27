@@ -18,8 +18,10 @@ public sealed class SweepEngine
     private bool _isStopping;
     private SweepPhase _phase = SweepPhase.Idle;
     private RouteTarget? _currentTarget;
-    private readonly List<SweepResult> _results = new();
-    private int _completedCount;
+    private List<SweepResult> _results = new();
+    private Dictionary<string, int> _resultIndex = new(StringComparer.Ordinal);
+    private long _resultsEpoch;
+    private readonly int[] _outcomes = new int[Enum.GetValues<RouteOutcome>().Length];
     private int _totalCount;
     private string _activity = "";
     private BaselineSample? _baseline;
@@ -40,12 +42,20 @@ public sealed class SweepEngine
         get { lock (_gate) return _isStopping; }
     }
 
-    public SweepSnapshot GetSnapshot()
+    public SweepSnapshot GetSnapshot() => GetStatusSnapshot(-1, 0);
+
+    // Ordinary snapshots/export keep every row. Only a client with the current
+    // epoch and a valid prefix can request the append-only suffix.
+    public SweepSnapshot GetStatusSnapshot(long knownEpoch, int knownCount)
     {
         lock (_gate)
         {
-            var resultsCopy = _results.ToArray();
-            var accounting = ComputeAccounting(_totalCount, resultsCopy);
+            int offset = knownEpoch == _resultsEpoch && knownCount >= 0 && knownCount <= _results.Count ? knownCount : 0;
+            int length = _results.Count - offset;
+            var resultsCopy = length == 0 ? Array.Empty<SweepResult>() : new SweepResult[length];
+            if (length > 0) _results.CopyTo(offset, resultsCopy, 0, length);
+            var accounting = new SweepAccounting(_totalCount, _outcomes[(int)RouteOutcome.Succeeded],
+                _outcomes[(int)RouteOutcome.Failed], _outcomes[(int)RouteOutcome.Skipped], _outcomes[(int)RouteOutcome.Canceled]);
             return new SweepSnapshot(
                 IsRunning: _isRunning,
                 IsStopping: _isStopping,
@@ -62,7 +72,7 @@ public sealed class SweepEngine
                 LogBanner: _logBanner,
                 ActiveProvider: _activeProviderKind,
                 Accounting: accounting,
-                Results: resultsCopy);
+                Results: resultsCopy, ResultsEpoch: _resultsEpoch, ResultsOffset: offset);
         }
     }
 
@@ -86,8 +96,7 @@ public sealed class SweepEngine
         lock (_gate)
         {
             if (_isRunning || _isStopping) return;
-            _results.Clear();
-            _completedCount = 0;
+            ResetResultsLocked();
             _totalCount = 0;
             _currentTarget = null;
             _errorMessage = null;
@@ -158,8 +167,7 @@ public sealed class SweepEngine
             _isStopping = false;
             _phase = SweepPhase.Idle;
             _currentTarget = null;
-            _results.Clear();
-            _completedCount = 0;
+            ResetResultsLocked();
             _totalCount = order.Count;
             _activity = "Starting sweep…";
             _startedAt = DateTimeOffset.UtcNow;
@@ -627,32 +635,38 @@ public sealed class SweepEngine
         return false;
     }
 
-    private static SweepAccounting ComputeAccounting(int scheduled, IReadOnlyList<SweepResult> results)
+    private void ResetResultsLocked()
     {
-        int succeeded = 0, failed = 0, skipped = 0, canceled = 0;
-        foreach (var r in results)
-        {
-            switch (r.Outcome)
-            {
-                case RouteOutcome.Succeeded: succeeded++; break;
-                case RouteOutcome.Failed: failed++; break;
-                case RouteOutcome.Skipped: skipped++; break;
-                case RouteOutcome.Canceled: canceled++; break;
-            }
-        }
-        return new SweepAccounting(scheduled, succeeded, failed, skipped, canceled);
+        // Release high-water storage when the user clears or starts another run.
+        _results = new();
+        _resultIndex = new(StringComparer.Ordinal);
+        Array.Clear(_outcomes);
+        _resultsEpoch++;
     }
 
     private void RecordResult(Guid runId, SweepResult result)
     {
         lock (_gate)
         {
-            if (_activeRunId != runId) return;
-            int idx = _results.FindIndex(r => r.Id == result.Id);
-            if (idx >= 0) _results[idx] = result;
-            else _results.Add(result);
-            _completedCount = _results.Count;
+            if (_activeRunId == runId) UpsertResultLocked(result);
         }
+    }
+
+    private void UpsertResultLocked(SweepResult result)
+    {
+        string id = result.Id;
+        if (_resultIndex.TryGetValue(id, out int index))
+        {
+            _outcomes[(int)_results[index].Outcome]--;
+            _results[index] = result;
+            _resultsEpoch++; // Same length, different data: invalidate every previous cursor.
+        }
+        else
+        {
+            _resultIndex.Add(id, _results.Count);
+            _results.Add(result);
+        }
+        _outcomes[(int)result.Outcome]++;
     }
 
     private void MarkRemaining(Guid runId, List<RouteTarget> targets, int startIndex, RouteOutcome outcome, VerificationMode mode, string reason)
@@ -674,11 +688,10 @@ public sealed class SweepEngine
         lock (_gate)
         {
             if (_activeRunId != runId) return;
-            var recorded = new HashSet<string>(_results.Select(r => r.Id), StringComparer.Ordinal);
             foreach (var t in targets)
             {
-                if (recorded.Contains(t.Id)) continue;
-                _results.Add(new SweepResult
+                if (_resultIndex.ContainsKey(t.Id)) continue;
+                UpsertResultLocked(new SweepResult
                 {
                     Target = t,
                     VerificationMode = mode,
@@ -686,7 +699,6 @@ public sealed class SweepEngine
                     FailureReason = reason
                 });
             }
-            _completedCount = _results.Count;
         }
     }
 
@@ -719,12 +731,11 @@ public sealed class SweepEngine
 
     private void FinalizeRunLog(bool completed, Guid? runId)
     {
-        bool shouldLog;
         SweepRun run;
         lock (_gate)
         {
             if (runId.HasValue && _activeRunId.HasValue && _activeRunId != runId) return;
-            shouldLog = _keepLogForRun && _results.Count > 0;
+            if (!_keepLogForRun || _results.Count == 0) return;
             run = new SweepRun
             {
                 StartedAt = _startedAt ?? DateTimeOffset.UtcNow,
@@ -734,8 +745,6 @@ public sealed class SweepEngine
                 StopReason = _stopReason
             };
         }
-
-        if (!shouldLog) return;
 
         try
         {

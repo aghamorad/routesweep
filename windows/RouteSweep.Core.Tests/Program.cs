@@ -50,6 +50,7 @@ internal static class Program
         await RunAsync("Portfolio: only verified protocol/ports are routable", TestConfirmedCapabilities);
         await RunAsync("Portfolio: canceled sticky vendor tunnel records a failure", TestStickyTeardown);
 
+        await RunAsync("Lean: append cursor, invalid cursor, replacement and clear", TestSnapshotCursor);
         Console.WriteLine("===============================================");
         Console.WriteLine($"Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 && _passed > 0 ? 0 : 1;
@@ -594,8 +595,54 @@ internal static class Program
         Assert(snap.StopReason is not null && snap.StopReason.Contains("Authentication"), $"Expected auth stopReason, got {snap.StopReason}");
     }
 
+    private static async Task TestSnapshotCursor()
+    {
+        var loc = new VpnLocation("fixture", "A", "A", "Example", "XX", "", false);
+        var targets = Enumerable.Range(1, 3).Select(i => new RouteTarget(ProviderKind.Surfshark, loc, $"fixture-{i}", "test", null)).ToList();
+        var eng = new SweepEngine();
+        var opts = new SweepOptions { KeepLog = false };
+        Assert(eng.Start(new NilAndDirectFakeProvider(), targets, opts, "", ""), "fixture starts");
+        await eng.WaitForIdleAsync();
+        var full = eng.GetSnapshot();
+        var suffix = eng.GetStatusSnapshot(full.ResultsEpoch, 1);
+        Assert(suffix.ResultsOffset == 1 && suffix.Results.Select(r => r.Id).SequenceEqual(targets.Skip(1).Select(t => t.Id)) &&
+            suffix.CompletedCount == 3 && suffix.Accounting.Succeeded == 3, "suffix retains canonical ordering and full accounting");
+        var unchanged = eng.GetStatusSnapshot(full.ResultsEpoch, 3);
+        Assert(unchanged.ResultsOffset == 3 && unchanged.Results.Count == 0 && unchanged.CompletedCount == 3, "quiet poll resends no rows");
+        foreach (var bad in new[] { (full.ResultsEpoch, -1), (full.ResultsEpoch, 4), (full.ResultsEpoch - 1, 3) })
+            Assert(eng.GetStatusSnapshot(bad.Item1, bad.Item2).Results.Count == 3, "invalid cursor resynchronizes");
+        Assert(eng.GetCurrentRun().Results.Count == 3, "export is never a partial snapshot");
+        eng.ClearResults();
+        Assert(eng.GetStatusSnapshot(full.ResultsEpoch, 3) is { ResultsOffset: 0, CompletedCount: 0 } cleared &&
+            cleared.ResultsEpoch != full.ResultsEpoch && cleared.Results.Count == 0 && full.Results.Count == 3, "clear invalidates without mutating earlier snapshots");
+
+        // Deliberately return the first route's ID twice, the second time with a
+        // different outcome. A same-length replacement must invalidate cursors.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var duplicate = new NilAndDirectFakeProvider { Override = async target =>
+        {
+            if (target == targets[1]) { entered.TrySetResult(); await release.Task; }
+            return new SweepResult { Target = targets[0], Outcome = target == targets[0] ? RouteOutcome.Skipped : RouteOutcome.Canceled };
+        }};
+        Assert(eng.Start(duplicate, targets.Take(2).ToList(), opts, "", ""), "replacement fixture starts");
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            var first = eng.GetSnapshot();
+            Assert(first.Results.Count == 1 && first.Accounting.Skipped == 1, "first row recorded");
+            release.TrySetResult();
+            await eng.WaitForIdleAsync();
+            var changed = eng.GetStatusSnapshot(first.ResultsEpoch, 1);
+            Assert(changed.ResultsEpoch != first.ResultsEpoch && changed.ResultsOffset == 0 && changed.Results.Single().Outcome == RouteOutcome.Canceled
+                && changed.Accounting.Skipped == 0 && changed.Accounting.Canceled == 1, "replacement keeps identity and corrects counters");
+        }
+        finally { release.TrySetResult(); }
+    }
+
     private sealed class NilAndDirectFakeProvider : IVpnProvider
     {
+        public Func<RouteTarget, Task<SweepResult?>>? Override { get; init; }
         public ProviderKind Kind => ProviderKind.Surfshark;
         public string DisplayName => "FakeDirect";
         public bool ManagesSystemTunnel => false;
@@ -609,6 +656,7 @@ internal static class Program
         public Task<TunnelState> TunnelStateAsync(CancellationToken ct = default) => Task.FromResult(TunnelState.Disconnected);
         public Task<SweepResult?> ProbeDirectRouteAsync(RouteTarget target, SweepOptions options, string probeHost, string probeUrl, CancellationToken ct = default)
         {
+            if (Override != null) return Override(target);
             if (target.Identifier.StartsWith("nil.")) return Task.FromResult<SweepResult?>(null);
             return Task.FromResult<SweepResult?>(new SweepResult
             {

@@ -333,7 +333,9 @@ internal static class Program
                 return JsonResp(200, new { ok = true, snapshot = Engine.GetSnapshot() });
 
             case "/api/sweep/status":
-                return JsonResp(200, Engine.GetSnapshot());
+                return JsonResp(200, long.TryParse(req.Query.GetValueOrDefault("epoch"), out var epoch)
+                    && int.TryParse(req.Query.GetValueOrDefault("count"), out var prefixCount)
+                    ? Engine.GetStatusSnapshot(epoch, prefixCount) : Engine.GetSnapshot());
 
             case "/api/sweep/clear":
                 Engine.ClearResults();
