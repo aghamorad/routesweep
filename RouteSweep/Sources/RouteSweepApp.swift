@@ -247,13 +247,11 @@ enum RouteSweepAcceptanceRunner {
         return cliURL.path
     }
 
-    private static func captureWindow(_ win: NSWindow, to url: URL) -> Bool {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        proc.arguments = ["-x", "-o", "-l", String(win.windowNumber), url.path]
-        try? proc.run()
-        proc.waitUntilExit()
-        return proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: url.path)
+    private static func captureWindow(_ win: NSWindow, to url: URL) async -> Bool {
+        let number = String(win.windowNumber)
+        guard let output = try? await ProcessRunner.run("/usr/sbin/screencapture", ["-x", "-o", "-l", number, url.path], timeout: 10),
+              !output.timedOut, !output.cancelled, output.exitCode == 0 else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
     }
 
     private static func waitUntilIdle(_ engine: SweepEngine, maxSeconds: Double = 6.0) async -> Bool {
@@ -479,7 +477,7 @@ enum RouteSweepAcceptanceRunner {
                 win.displayIfNeeded()
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 let dst = shotsURL.appendingPathComponent(name)
-                if captureWindow(win, to: dst) {
+                if await captureWindow(win, to: dst) {
                     screenshots.append(dst.path)
                 }
             }

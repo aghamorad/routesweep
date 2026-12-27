@@ -192,13 +192,14 @@ struct HoveringGlassWindowAccessor: NSViewRepresentable {
 
     final class AccessorView: NSView {
         private var observers: [NSObjectProtocol] = []
+        private weak var configuredWindow: NSWindow?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             configureIfAttached()
-            DispatchQueue.main.async { [weak self] in self?.configureIfAttached() }
+            DispatchQueue.main.async { [weak self] in self?.configureIfAttached(force: true) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                self?.configureIfAttached()
+                self?.configureIfAttached(force: true)
             }
         }
 
@@ -208,10 +209,17 @@ struct HoveringGlassWindowAccessor: NSViewRepresentable {
             }
         }
 
-        func configureIfAttached() {
+        func configureIfAttached(force: Bool = false) {
             guard let window else { return }
-            installObservers(for: window)
-            applyChrome(to: window)
+            if configuredWindow !== window {
+                for token in observers { NotificationCenter.default.removeObserver(token) }
+                observers.removeAll()
+                configuredWindow = window
+                installObservers(for: window)
+                applyChrome(to: window)
+            } else if force {
+                applyChrome(to: window)
+            }
         }
 
         private func installObservers(for window: NSWindow) {
@@ -244,7 +252,9 @@ struct HoveringGlassWindowAccessor: NSViewRepresentable {
             window.collectionBehavior.insert(.fullScreenPrimary)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            window.isMovableByWindowBackground = true
+            // The native titled window remains draggable by its titlebar. Avoid
+            // AppKit recomputing whole-view hit regions on animated result updates.
+            window.isMovableByWindowBackground = false
             window.standardWindowButton(.zoomButton)?.isEnabled = true
             window.standardWindowButton(.zoomButton)?.isHidden = false
 
