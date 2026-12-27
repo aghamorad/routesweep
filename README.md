@@ -51,7 +51,7 @@ A failed fetch is always a `Failed` verdict regardless of how fast the ping look
 ```bash
 bash script/typecheck.sh
 bash script/build.sh --no-run
-bash script/package_release.sh
+bash script/package_release.sh # builds into a NEW Distribution/ (no install or replacement)
 ```
 
 ### Windows (.NET 8)

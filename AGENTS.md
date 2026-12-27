@@ -31,6 +31,12 @@ python3 "$HOME/Skills/anti-slop-design/scripts/scan_ui_slop.py" RouteSweep/Sourc
 
 # 3. macOS Swift type-check & release packaging
 bash script/typecheck.sh
+bash script/test.sh  # isolated synthetic suite; real vendor signature checks held
+bash script/test_app_path_isolation.sh
+bash script/test_lean_plan.sh
+bash script/test_native_shell_idle.sh
+bash script/test_native_result_perf.sh . proof 384 1 0.25
+# Default package output must be a NEW Distribution/ directory.
 bash script/package_release.sh
 
 # 4. Windows Core regression tests & builds (runs locally if dotnet 8 is installed, and in CI on windows-latest)
@@ -41,3 +47,7 @@ dotnet publish windows/RouteSweep.Windows/RouteSweep.Windows.csproj -c Release -
 ## Recording New Failures
 
 Any user-visible or recurring bug must be recorded under `docs/failures/NNN-short-slug.md` with `## Summary`, `## Root Cause`, `## Detection & Prevention`, and `## Evidence`, plus a corresponding regression test or `script/check_harness.py` rule.
+
+## Native runtime isolation
+
+For the performance pass, `ROUTESWEEP_QA_ROOT` must be a new existing `/private/tmp/routesweep-qa-*` directory. The offline runner provides both fresh preferences/home and explicit support/log backing; real vendor signature checks are outside the default synthetic gate. Do not mount ordinary installed VPN apps or use real endpoint probes for tests. `test_native_shell_idle.sh` uses fake providers for every vendor and no activation, not the actual packaged device. The result benchmark compares the same fixture, including scrolling the entire result list; small first viewport is not worst-case memory. Keep the whole ordered result set while rendering lazily, and separate process CPU, physical footprint, allocations and wire bytes.
