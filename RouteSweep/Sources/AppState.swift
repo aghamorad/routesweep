@@ -158,6 +158,7 @@ final class AppState: ObservableObject {
     @Published var providerKind: ProviderKind = .surfshark {
         didSet {
             guard providerKind != oldValue else { return }
+            cachedPlan = nil
             resetForProviderChange()
         }
     }
@@ -190,10 +191,13 @@ final class AppState: ObservableObject {
 
     // MARK: Locations
 
-    @Published private(set) var locations: [VPNLocation] = []
+    @Published private(set) var locations: [VPNLocation] = [] {
+        didSet { cachedPlan = nil }
+    }
     @Published var selectedKeys: Set<String> = [] {
         didSet {
             guard selectedKeys != oldValue else { return }
+            cachedPlan = nil
             savePersistedSelection()
         }
     }
@@ -202,6 +206,7 @@ final class AppState: ObservableObject {
     @Published var granularity: Granularity = .city {
         didSet {
             guard granularity != oldValue else { return }
+            cachedPlan = nil
             translateSelection(from: oldValue, to: granularity)
             savePersistedSelection()
         }
@@ -222,16 +227,20 @@ final class AppState: ObservableObject {
 
     // MARK: Protocols
 
-    @Published private(set) var protocols: [ProtocolOption] = []
+    @Published private(set) var protocols: [ProtocolOption] = [] {
+        didSet { cachedPlan = nil }
+    }
     @Published var selectedProtocols: Set<String> = ["dausos"] {
         didSet {
             guard selectedProtocols != oldValue else { return }
+            cachedPlan = nil
             savePersistedSelection()
         }
     }
     @Published var selectedPorts: Set<Int> = [443] {
         didSet {
             guard selectedPorts != oldValue else { return }
+            cachedPlan = nil
             savePersistedSelection()
         }
     }
@@ -329,7 +338,8 @@ final class AppState: ObservableObject {
             guard simpleCountries != oldValue else { return }
             if !suppressSimpleSync {
                 simpleSelectionDirty = true
-                applySimpleCountries()
+                // Updating selectedKeys already persists this same complete snapshot.
+                if applySimpleCountries() { return }
             }
             savePersistedSelection()
         }
@@ -665,16 +675,20 @@ final class AppState: ObservableObject {
         applySimpleCountries()
     }
 
-    func applySimpleCountries() {
-        searchText = ""
-        regionFilter = .all
-        selectedKeys.removeAll()
-        let known = Set(countries)
-        let allRows = rowsForSelection
-        for country in simpleCountries.sorted() where known.contains(country) {
-            let keys = allRows.filter { $0.country == country }.map(\.id)
-            selectedKeys.formUnion(keys)
-        }
+    /// Returns true if the selectedKeys setter was invoked (and handled persistence).
+    @discardableResult
+    func applySimpleCountries() -> Bool {
+        if !searchText.isEmpty { searchText = "" }
+        if regionFilter != .all { regionFilter = .all }
+        let countries = simpleCountries
+        let keys: Set<String> = countries.isEmpty ? [] : Set(
+            rowsForSelection.lazy.filter { countries.contains($0.country) }.map(\.id)
+        )
+        // Persist/publish the complete choice once, not an empty set followed by
+        // increasingly large intermediate selections for each country.
+        guard selectedKeys != keys else { return false }
+        selectedKeys = keys
+        return true
     }
 
     var countryChoices: [(name: String, flag: String?)] {
@@ -827,10 +841,16 @@ final class AppState: ObservableObject {
 
     // MARK: - Route generation (single source of truth)
 
+    // A count, ETA and start must describe the same plan. Do not normalize/sort the
+    // full catalog and allocate another route array on every engine progress tick.
+    // Hold only the current plan; input setters release it even before the next read.
+    private var cachedPlan: (managed: Bool, summary: RoutePlanSummary)?
     var planSummary: RoutePlanSummary {
-        RoutePlanBuilder.build(
+        let managed = providerManagesSystemTunnel
+        if let cachedPlan, cachedPlan.managed == managed { return cachedPlan.summary }
+        let summary = RoutePlanBuilder.build(
             provider: providerKind,
-            managesSystemTunnel: providerManagesSystemTunnel,
+            managesSystemTunnel: managed,
             locations: locations,
             protocols: protocols,
             selectedKeys: selectedKeys,
@@ -838,6 +858,8 @@ final class AppState: ObservableObject {
             selectedProtocols: selectedProtocols,
             selectedPorts: selectedPorts
         )
+        cachedPlan = (managed, summary)
+        return summary
     }
 
     var targets: [RouteTarget] { planSummary.targets }
