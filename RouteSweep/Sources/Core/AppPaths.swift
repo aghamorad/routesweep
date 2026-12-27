@@ -4,8 +4,28 @@ enum AppPaths {
 
     static let bundleID = "com.routesweep.app"
 
+    // Opt-in isolation for synthetic native acceptance. An invalid override must
+    // never fall back to the real catalog, history or log on the user's Mac.
+    private static let qaRoot: URL? = {
+        guard let raw = ProcessInfo.processInfo.environment["ROUTESWEEP_QA_ROOT"] else { return nil }
+        let requested = URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
+        let canonical = requested.resolvingSymlinksInPath()
+        let tmp = URL(fileURLWithPath: "/private/tmp", isDirectory: true).standardizedFileURL
+        var isDirectory: ObjCBool = false
+        precondition(raw.hasPrefix("/") && canonical.deletingLastPathComponent().path == tmp.path &&
+                     canonical.lastPathComponent.hasPrefix("routesweep-qa-") &&
+                     FileManager.default.fileExists(atPath: canonical.path, isDirectory: &isDirectory) && isDirectory.boolValue,
+                     "ROUTESWEEP_QA_ROOT must be a fresh, existing /private/tmp/routesweep-qa-* directory")
+        return canonical
+    }()
+
     /// ~/Library/Application Support/RouteSweep
     static var supportDirectory: URL {
+        if let root = qaRoot {
+            let dir = root.appendingPathComponent("Support", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first ?? URL(fileURLWithPath: NSHomeDirectory())
         let dir = base.appendingPathComponent("RouteSweep", isDirectory: true)
@@ -42,6 +62,7 @@ enum AppPaths {
     /// ~/Documents/RouteSweep — kept out of Application Support on purpose, so
     /// the log is somewhere the user would actually think to look for it.
     static var logDirectory: URL {
+        if let root = qaRoot { return root.appendingPathComponent("Logs", isDirectory: true) }
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
             .first ?? URL(fileURLWithPath: NSHomeDirectory())
         return base.appendingPathComponent("RouteSweep", isDirectory: true)
