@@ -1,3 +1,8 @@
+## 0.4.5
+
+- **Lean Runtime & Result Presentation (macOS & Windows):** Ranked Simple Mode results once and lazily materialized visible rows, reused immutable indexed sweep plans across unchanged settings (collapsing multi-country saves into one write), indexed Windows results with ordered delta polling, and removed broad window drag recomputation (`isMovableByWindowBackground`) in favor of explicit titlebar ownership.
+- **Adversarial Safety & Teardown Hardening:** Enforced strict provider-scoped sweep teardown and explicit cancellation before result publication, isolated native QA support/log paths, hardened atomic no-replace release packaging with source commit provenance, and verified update feed & atomic rollback swap safety.
+
 ## 0.4.4
 
 - **Catalog & Protocol Honesty (macOS & Windows):** Separated Surfshark standard vs static IP clusters (fixing Luxembourg `lu-ste` and Stockholm `se-sto` false-static classification on Windows), stopped probing unsupported/UDP Surfshark protocols over TCP `443/1443` (recording honest `.skipped` results instead), preserved raw ExpressVPN CLI slugs in `connectIdentifier` with expanded ISO aliases, and prioritized live Windscribe CLI locations with US/Canada normalization.

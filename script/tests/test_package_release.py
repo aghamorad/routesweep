@@ -34,7 +34,7 @@ exec /usr/bin/xcrun swiftc -target "$target" "$FIXTURE_ROOT/RouteSweep/Sources/F
         return subprocess.run(['bash','script/package_release.sh'],cwd=self.root,env=self.env,capture_output=True,text=True)
     def test_exact_complete_set(self):
         result=self.build(); self.assertEqual(result.returncode,0,result.stderr)
-        expected={'RouteSweep.app','RouteSweep-arm64.app','RouteSweep-0.4.4-universal.zip','RouteSweep-0.4.4-arm64.zip'}
+        expected={'RouteSweep.app','RouteSweep-arm64.app','RouteSweep-0.4.5-universal.zip','RouteSweep-0.4.5-arm64.zip'}
         self.assertEqual(set(p.name for p in self.dest.iterdir()),expected)
         sha=subprocess.check_output(['git','-C',str(self.root),'rev-parse','HEAD'],text=True).strip()
         for app,archs in [('RouteSweep.app',{'arm64','x86_64'}),('RouteSweep-arm64.app',{'arm64'})]:
@@ -43,7 +43,7 @@ exec /usr/bin/xcrun swiftc -target "$target" "$FIXTURE_ROOT/RouteSweep/Sources/F
             subprocess.run(['codesign','--verify','--deep','--strict',app],check=True)
             self.assertEqual((app/'Contents/Resources/AppIcon.icns').read_bytes(),(self.root/'Resources/Icon.icns').read_bytes())
     def test_existing_archive_only(self):
-        self.dest.mkdir(); marker=self.dest/'RouteSweep-0.4.4-universal.zip'; marker.write_bytes(b'keep')
+        self.dest.mkdir(); marker=self.dest/'RouteSweep-0.4.5-universal.zip'; marker.write_bytes(b'keep')
         self.assertNotEqual(self.build().returncode,0); self.assertEqual(marker.read_bytes(),b'keep')
     def test_late_arrival_preserved(self):
         self.env['LATE_DEST']='yes'; result=self.build(); self.assertNotEqual(result.returncode,0)
